@@ -3,3 +3,11 @@
 __pycache__/
 .cognee_data/
 .cognee_system/
+.memory_local/
+careloop.db
+careloop.db-*
+out/
+web/node_modules/
+web/dist/
+.pytest_cache/
+*.log

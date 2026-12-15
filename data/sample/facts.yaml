@@ -1,0 +1,23 @@
+# What the confirm step would have produced for the seed files. Seed only; not in Cognee.
+circle: {id: c_demo, patient: Ruth Alvarez, preferred_name: Mom, owner: Maya}
+members:
+  - {id: m_maya, name: Maya, role: owner, relation: daughter}
+  - {id: m_daniel, name: Daniel, role: admin, relation: son}
+  - {id: m_grace, name: Grace, role: aide, relation: aide}
+contacts:
+  - {id: ct_lee, name: "Dr. Lee's office, Northbrook Cardiology", fax: "+15035550110", phone: "+15035550111"}
+  - {id: "org:summit-blue:partd-cd-appeals", name: "Summit Blue Part D Coverage Determinations and Appeals"}
+  - {id: ct_esi, name: "Express Scripts"}
+  - {id: ct_pharmacy, name: "Northbrook Pharmacy"}
+medications:
+  - {id: med_apixaban, name: apixaban 5 mg, last_fill: 2026-11-19, days_supply: 30, refills: 2, pharmacy: Northbrook Pharmacy, source: med_schedule.md}
+appeals:
+  - {id: ap_2, med: med_apixaban, status: not_filed, deadline: 2026-12-17, source: insurance_letter.md p2}
+prior_auths:
+  - {id: pa_1, med: med_apixaban, required: true, status: none, source: insurance_letter.md p1}
+promises:
+  - {id: pr_1, made_by: "Dana (Express Scripts)", what: "decision faxed to Dr. Lee", due: 2026-12-03, ref: A-4471, links: [pa_1], source: "call_log.md#1"}
+facts:
+  - {id: f1, subject: "org:summit-blue:partd-cd-appeals", predicate: fax_number, value: "+18005550100", source: "call_log.md#1", source_label: "Call with Dana, Express Scripts (ref A-4471)", observed: 2026-11-28, origin: call_note, dataset: careloop_calls}
+  - {id: f2, subject: "org:summit-blue:partd-cd-appeals", predicate: pa_submitted_to_fax, value: "+18005550100", source: "call_log.md#2", source_label: "Call with Priya, Dr. Lee's office", observed: 2026-12-01, origin: call_note, dataset: careloop_calls}
+  - {id: f3, subject: "org:summit-blue:partd-cd-appeals", predicate: fax_number, value: "+18005550142", source: "insurance_letter.md p2", source_label: "Summit Blue denial letter, page 2", observed: 2026-12-03, origin: document, dataset: careloop_insurance}

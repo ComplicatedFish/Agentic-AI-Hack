@@ -1,3 +1,10 @@
-# Direct dependencies of memory_app.py. Transitive deps come from cognee.
+# Direct dependencies. Transitive deps come from cognee.
 cognee==1.6.13
 python-dotenv==1.2.4
+fastapi==0.168.1
+uvicorn==0.57.0
+PyYAML==6.0.5
+anthropic==2.21.0
+twilio==9.14.1
+fpdf2==2.9.0
+pytest==9.2.0
