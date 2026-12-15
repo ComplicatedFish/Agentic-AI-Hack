@@ -38,4 +38,5 @@ def test_old_cards_are_forgotten():
     logged = calls.log_call("Dr. Lee's office", DEMO)
     calls.confirm(logged["id"])
     hits = memory.recall("Fact f1 Summit Blue appeals fax number 1-800-555-0100", ["careloop_calls"])
-    assert not any(h["text"].startswith("Fact f1:") for h in hits)
+    # Cognee's recall text quotes the chunks it used as evidence; the forgotten card must not be one.
+    assert not any("Fact f1:" in h["text"] for h in hits)
