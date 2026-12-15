@@ -19,6 +19,7 @@ interface Msg {
   role: 'user' | 'bot';
   text?: string;
   blocks?: Block[];
+  live?: boolean; // voice mode: still being spoken
 }
 
 interface UiState {
@@ -247,8 +248,16 @@ export default function App() {
             openWhy={setWhy}
             voice={
               <VoiceButton
-                onUser={(text) => push({ role: 'user', text: '🎙 ' + text })}
-                onBot={(text) => bot('🎙 ' + text)}
+                onLine={(l) =>
+                  setUi((u) => {
+                    const i = u.msgs.findIndex((m) => m.id === l.id);
+                    const m: Msg = { id: l.id, role: l.role, text: l.text, live: l.live };
+                    if (i < 0) return { ...u, msgs: [...u.msgs, m] };
+                    const msgs = u.msgs.slice();
+                    msgs[i] = { ...msgs[i], ...m };
+                    return { ...u, msgs };
+                  })
+                }
                 onTurnEnd={() => void refresh()}
               />
             }
@@ -320,7 +329,7 @@ function Chat(p: ChatProps) {
       ) : (
         <div className="thread" aria-live="polite">
           {p.msgs.map((m) => (
-            <div key={m.id} className={`msg ${m.role}`}>
+            <div key={m.id} className={`msg ${m.role}${m.live ? ' live' : ''}`}>
               {m.role === 'bot' && <span className="avatar" aria-hidden="true" />}
               <div className="body">
                 <span className="sr">{m.role === 'bot' ? 'CareLoop:' : 'You:'}</span>
@@ -972,13 +981,20 @@ function Reminders({ send }: { send: (t: string) => void }) {
                     ? 'Preview (WhatsApp not connected)'
                     : m.status === 'failed'
                       ? `Failed${m.error ? ': ' + m.error.slice(0, 80) : ''}`
-                      : m.status.charAt(0).toUpperCase() + m.status.slice(1)}
+                      : m.status === 'sent_template'
+                        ? 'Sent (Twilio template)'
+                        : m.status.charAt(0).toUpperCase() + m.status.slice(1)}
               </span>
             </span>
             {m.status === 'scheduled' && (
-              <button className="ghost" onClick={() => cancel(m.id)}>
-                Cancel
-              </button>
+              <span className="row">
+                <button className="ghost" onClick={async () => { await api.sendScheduledNow(m.id).catch(() => undefined); load(); }}>
+                  Send now
+                </button>
+                <button className="ghost" onClick={() => cancel(m.id)}>
+                  Cancel
+                </button>
+              </span>
             )}
           </li>
         ))}
@@ -990,7 +1006,7 @@ function Reminders({ send }: { send: (t: string) => void }) {
         {msgs?.thread.map((m) => (
           <div key={m.id} className={`bubble ${m.direction}`}>
             {m.body}
-            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
+            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'sent_template' ? 'Sent (Twilio template)' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
           </div>
         ))}
       </div>

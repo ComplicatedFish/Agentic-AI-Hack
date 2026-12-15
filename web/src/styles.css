@@ -268,3 +268,9 @@ iframe.graph { width: 100%; height: 340px; border: 1px solid var(--line); border
 .mic.listening svg { animation: micpulse 1.4s ease-in-out infinite; }
 @keyframes micpulse { 50% { transform: scale(1.15); } }
 @media (prefers-reduced-motion: reduce) { .mic.listening svg { animation: none; } }
+
+/* live voice lines: a blinking caret while the words are still coming */
+.msg.live .body > p::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 3px; vertical-align: -0.15em; background: currentColor; animation: caret 1s steps(1) infinite; }
+.msg.user.live .body > p { opacity: 0.8; }
+@keyframes caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .msg.live .body > p::after { animation: none; } }
