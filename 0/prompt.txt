@@ -1,0 +1,29 @@
+enture resume the session
+
+---
+
+Read ~/careloop-handoff.md. Commit the 5 uncommitted items it lists as separate commits
+
+---
+
+what port is the final app running on
+
+---
+
+push to remote , then merge changes form main remote into my branch and let's test if that works
+
+---
+
+Running app: The app on port 8100 (https://20.83.122.235:8100) and the voice bot on 8101 are still running the code from before the merge. Restarting with HTTPS=1 ./run.sh would load the merged code, but it interrupts anything using the app right now, so tell me if you want me to restart it. retarted and then fast forward and lets go to main
+
+---
+
+ok copy to new branch i want to work on some features
+
+---
+
+i want to be able to test entienrly with my own data like i enter everything and see how a new session chnage things and who the emmoeoty is updated
+
+---
+
+get rid of this statement Logistics only, never medical advice. Nothing is sent without your approval.,
