@@ -26,13 +26,13 @@ interface UiState {
   msgs: Msg[];
 }
 
-const KEY = 'careloop-ui:v1';
+const UI_STORE = 'careloop-ui:v1';
 let seq = 0;
 const uid = () => `${Date.now().toString(36)}${(seq++).toString(36)}`;
 
 function loadUi(): UiState {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(UI_STORE);
     if (raw) return { ...({ onboarded: false, view: 'maya', msgs: [] } as UiState), ...(JSON.parse(raw) as Partial<UiState>) };
   } catch {
     /* ignore */
@@ -87,7 +87,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(ui));
+      localStorage.setItem(UI_STORE, JSON.stringify(ui));
     } catch {
       /* ignore */
     }

@@ -218,11 +218,12 @@ FILE_RE = re.compile(r"^(refax_\d+\.pdf|followup_\d+\.ics)$")
 def get_file(name: str):
     if not FILE_RE.match(name):  # names from a fixed folder only
         raise HTTPException(404, "No such file")
-    path = config.OUT_DIR / name
-    if not path.is_file():
+    files = {p.name: p for p in config.OUT_DIR.glob("*") if p.is_file() and FILE_RE.match(p.name)}
+    path = files.get(name)
+    if path is None:
         raise HTTPException(404, "No such file")
-    media = "application/pdf" if name.endswith(".pdf") else "text/calendar"
-    return FileResponse(path, media_type=media, filename=name)
+    media = "application/pdf" if path.suffix == ".pdf" else "text/calendar"
+    return FileResponse(path, media_type=media, filename=path.name)
 
 
 # ---------------------------------------------------------------- reminders and messages
@@ -282,13 +283,13 @@ def healthz():
 # ---------------------------------------------------------------- web UI (built React app)
 WEB = config.ROOT / "web" / "dist"
 if WEB.exists():
+    # Built assets are served by StaticFiles (it refuses paths outside the folder);
+    # every other path gets index.html, so the request path never touches the filesystem.
     app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
+    INDEX = WEB / "index.html"
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
         if path.startswith("api/"):
             raise HTTPException(404)
-        f = WEB / path
-        if path and f.is_file() and WEB in f.resolve().parents:
-            return FileResponse(f)
-        return FileResponse(WEB / "index.html")
+        return FileResponse(INDEX)
