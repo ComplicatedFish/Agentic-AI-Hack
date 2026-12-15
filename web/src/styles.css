@@ -274,3 +274,92 @@ iframe.graph { width: 100%; height: 340px; border: 1px solid var(--line); border
 .msg.user.live .body > p { opacity: 0.8; }
 @keyframes caret { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .msg.live .body > p::after { animation: none; } }
+
+/* ------------------------------------------------ Reminders page
+   Type scale: 12 / 13 / 15 / 17 / 22 / 34. Body 15-16 at 1.45. One weight jump per level. */
+.rp { --r-gap: 32px; font-variant-numeric: tabular-nums; }
+.rp p { margin: 0; }
+.rp .rhead { margin: 20px 0 24px; }
+.rp .rhead h1 { font-size: 2.125rem; line-height: 1.1; letter-spacing: -0.03em; font-weight: 650; margin: 0; }
+.rp .rsum { margin-top: 8px; font-size: 1rem; color: var(--muted); }
+.rp .rsec { margin-top: var(--r-gap); }
+.rp .rsec-h { display: flex; align-items: baseline; gap: 8px; margin: 0 0 12px; font-size: 0.8125rem; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
+.rp .rnum { font-size: 0.75rem; font-weight: 600; color: var(--ink); background: var(--soft); padding: 1px 8px; border-radius: 999px; }
+
+/* rows */
+.rp .rlist { list-style: none; margin: 0; padding: 0; }
+.rp .rrow { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+.rp .rrow:first-child { border-top: 0; }
+.rp .rchk { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--ink); cursor: pointer; }
+.rp .rdot { width: 20px; height: 20px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; background: #dcfce7; }
+.rp .rdot .wa { width: 12px; height: 12px; fill: #15803d; }
+.rp .rmain { min-width: 0; }
+.rp .rtitle { font-size: 1rem; line-height: 1.45; font-weight: 500; color: var(--ink); }
+.rp .rtitle.quote { font-weight: 400; color: #27272a; }
+.rp .rtitle.quote::before { content: '“'; } .rp .rtitle.quote::after { content: '”'; }
+.rp .rmeta { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 0.8125rem; color: var(--muted); }
+.rp .rmeta time { color: var(--ink); font-weight: 550; }
+.rp .rmeta .strong { color: var(--ink); }
+.rp .rtag { display: inline-flex; align-items: center; gap: 5px; }
+.rp .rtag .wa { fill: currentColor; }
+.rp .to-ruth { color: #15803d; }
+.rp .to-ruth.st-failed { color: var(--urgent); }
+.rp .rerr { color: var(--urgent); flex-basis: 100%; }
+.rp .ract { display: flex; gap: 14px; align-items: center; }
+.rp .link { min-height: 32px; padding: 0; font-size: 0.8125rem; font-weight: 550; text-decoration: none; color: var(--accent-ink); }
+.rp .link:hover { text-decoration: underline; }
+.rp .link.quiet { color: var(--muted); }
+.rp .is-done .rtitle { color: var(--muted); text-decoration: line-through; text-decoration-color: #c4c4c8; }
+.rp .rdone { margin-top: 8px; }
+.rp .rdone .rlist { margin-top: 4px; opacity: 0.85; }
+
+/* quick add */
+.rp .rq { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 14px 12px 18px; background: #fff; border: 1px solid var(--line); border-radius: 16px; }
+.rp .rq-label { font-size: 0.875rem; font-weight: 550; }
+.rp .rq-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.rp .rq-btns button { min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: 0.875rem; color: var(--ink); }
+.rp .rq-btns button:hover { background: var(--soft); border-color: #dcd9d2; }
+
+/* empty */
+.rp .rempty { padding: 36px 24px; text-align: center; border: 1px dashed #dcd9d2; border-radius: 18px; margin-top: 24px; }
+.rp .rempty-t { font-size: 1.0625rem; font-weight: 600; }
+.rp .rempty-s { margin: 6px auto 0; max-width: 28rem; font-size: 0.9375rem; color: var(--muted); line-height: 1.5; }
+.rp .rnone { font-size: 0.9375rem; color: var(--muted); padding: 8px 0; }
+
+/* WhatsApp phone */
+.rp .rphone { background: #efeae2; border-radius: 20px; overflow: hidden; border: 1px solid #e4ddd2; max-width: 420px; }
+.rp .rphone-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #fff; border-bottom: 1px solid #ece6dc; font-size: 0.9375rem; }
+.rp .rphone-bar > span:last-child { display: grid; line-height: 1.25; }
+.rp .rphone-sub { font-size: 0.75rem; color: var(--muted); }
+.rp .ravatar { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; background: #fde68a; color: #78350f; font-weight: 650; font-size: 0.9375rem; }
+.rp .rphone-body { display: grid; gap: 6px; padding: 14px 12px 16px; }
+.rp .rphone-empty { text-align: center; color: var(--muted); font-size: 0.875rem; padding: 16px 0; }
+.rp .bubble { font-size: 0.9375rem; line-height: 1.4; padding: 7px 10px 6px; border-radius: 10px; }
+.rp .bubble.in { justify-self: start; border-top-left-radius: 3px; }
+.rp .bubble.out { border-top-right-radius: 3px; }
+.rp .bubble .meta { font-size: 0.6875rem; color: #667781; }
+.rp .bubble.pending { background: rgba(255,255,255,0.55); border: 1px dashed #9ca3af; box-shadow: none; color: #3f3f46; }
+
+/* list: when | what | done */
+.rp { max-width: 680px; }
+.rp .rrow { grid-template-columns: 84px 1fr auto; align-items: center; }
+.rp .rwhen { display: grid; gap: 1px; font-size: 0.8125rem; color: var(--muted); align-self: start; padding-top: 2px; }
+.rp .rwhen > span:first-child { color: var(--ink); font-weight: 600; }
+.rp .rwhen-t { font-size: 0.75rem; }
+.rp .rrow .rchk { margin: 0; }
+.rp .rruth { background: #fff; border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.rp .rruth summary { list-style: none; display: flex; gap: 12px; align-items: center; padding: 14px 16px; cursor: pointer; }
+.rp .rruth summary::-webkit-details-marker { display: none; }
+.rp .rruth summary:hover { background: #fcfbf9; }
+.rp .rruth-m { display: grid; min-width: 0; }
+.rp .rruth-m strong { font-weight: 500; font-size: 0.9375rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rp .rruth-m .rmeta { margin-top: 2px; }
+.rp .rruth .rphone { border-radius: 0; border: 0; border-top: 1px solid var(--line); max-width: none; }
+.rp .rq { margin-top: var(--r-gap); }
+
+@media (max-width: 600px) {
+  .rp .rrow { grid-template-columns: auto 1fr; }
+  .rp .rrow > .ract { grid-column: 2; margin-top: -6px; }
+  .rp .rrow { grid-template-columns: 72px 1fr auto; }
+  .rp .rrow > .ract { grid-column: 2 / -1; }
+}

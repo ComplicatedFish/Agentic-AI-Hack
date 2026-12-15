@@ -919,10 +919,58 @@ function Approvals({ actions, refresh, send }: { actions: Action[]; refresh: () 
   );
 }
 
+// Reminders: Maya's follow-ups and the WhatsApp messages queued for Ruth, on one timeline.
+type Agenda = {
+  key: string;
+  at: Date;
+  allDay: boolean;
+  title: string;
+  done: boolean;
+  r?: Reminder;
+  m?: Scheduled;
+};
+
+const DAY = 86400000;
+// Everything on this page reads in Ruth's timezone (the server's CARELOOP_TZ), whatever the viewer's
+// browser is set to: reminder dues are already local wall-clock strings, so UTC instants are converted
+// to the same wall clock before they're compared or shown.
+const CARE_TZ = 'America/Los_Angeles';
+const wall = (d: Date) => new Date(d.toLocaleString('sv-SE', { timeZone: CARE_TZ }).replace(' ', 'T'));
+const nowWall = () => wall(new Date());
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dayLabel = (d: Date) => {
+  const diff = Math.round((startOfDay(d).getTime() - startOfDay(nowWall()).getTime()) / DAY);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  if (diff === -1) return 'Yesterday';
+  return d.toLocaleDateString('en-US', { weekday: 'long' });
+};
+const dateLabel = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const timeLabel = (a: Agenda) =>
+  a.allDay ? 'Any time' : a.at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const msgStatus: Record<Scheduled['status'], string> = {
+  scheduled: 'Scheduled',
+  sending: 'Sending',
+  sent: 'Sent',
+  sent_template: 'Sent',
+  preview: 'Preview',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+function WaIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" className="wa">
+      <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2l-.5-.3Z" />
+    </svg>
+  );
+}
+
 function Reminders({ send }: { send: (t: string) => void }) {
   const [rs, setRs] = useState<Reminder[]>([]);
   const [msgs, setMsgs] = useState<{ configured: boolean; thread: Message[] } | null>(null);
   const [sched, setSched] = useState<Scheduled[]>([]);
+  const [showDone, setShowDone] = useState(false);
   const load = useCallback(() => {
     api.reminders().then(setRs).catch(() => setRs([]));
     api.scheduled().then(setSched).catch(() => setSched([]));
@@ -937,84 +985,185 @@ function Reminders({ send }: { send: (t: string) => void }) {
     await api.cancelScheduled(id).catch(() => undefined);
     load();
   };
+  const sendNow = async (id: number) => {
+    await api.sendScheduledNow(id).catch(() => undefined);
+    load();
+  };
   const toggle = async (r: Reminder) => {
     await api.setReminder(r.id, !r.done);
     load();
   };
-  return (
-    <section className="page">
-      <h1>Reminders</h1>
-      <p className="sub">Follow-ups CareLoop set when you approved something, and messages to Ruth.</p>
-      <ul className="rems">
-        {rs.map((r) => (
-          <li key={r.id} className={r.done ? 'donerem' : ''}>
-            <label className="check">
-              <input type="checkbox" checked={!!r.done} onChange={() => toggle(r)} />
-              <span>
-                {r.done ? <s>{r.text}</s> : <strong>{r.text}</strong>}
-                <span className="muted small block">
-                  {r.due.length > 10 ? fmtDate(r.due.slice(0, 10)) + ', ' + r.due.slice(11, 16) : fmtDate(r.due)} · {r.who}
-                  {r.file && (
-                    <>
-                      {' · '}
-                      <a href={`/api/files/${r.file}`}>Add to calendar</a>
-                    </>
-                  )}
-                </span>
-              </span>
-            </label>
-          </li>
-        ))}
-        {rs.length === 0 && <li className="none">No reminders yet.</li>}
-      </ul>
-      <h2>Scheduled for Ruth</h2>
-      <ul className="rems">
-        {sched.map((m) => (
-          <li key={m.id} className={m.status === 'cancelled' ? 'donerem' : ''}>
-            <span>
-              <strong>{m.body}</strong>
-              <span className="muted small block">
-                WhatsApp · {m.send_at_local} ·{' '}
-                {m.status === 'scheduled'
-                  ? 'Scheduled'
-                  : m.status === 'preview'
-                    ? 'Preview (WhatsApp not connected)'
-                    : m.status === 'failed'
-                      ? `Failed${m.error ? ': ' + m.error.slice(0, 80) : ''}`
-                      : m.status === 'sent_template'
-                        ? 'Sent (Twilio template)'
-                        : m.status.charAt(0).toUpperCase() + m.status.slice(1)}
-              </span>
-            </span>
-            {m.status === 'scheduled' && (
-              <span className="row">
-                <button className="ghost" onClick={async () => { await api.sendScheduledNow(m.id).catch(() => undefined); load(); }}>
-                  Send now
-                </button>
-                <button className="ghost" onClick={() => cancel(m.id)}>
-                  Cancel
-                </button>
-              </span>
-            )}
-          </li>
-        ))}
-        {sched.length === 0 && <li className="none">Nothing scheduled. Try "Remind Mom at 7pm to take her evening pills".</li>}
-      </ul>
-      <h2>Ruth's WhatsApp</h2>
-      <div className="phone" aria-label="Messages to Ruth">
-        {msgs && msgs.thread.length === 0 && <p className="muted small">No messages yet.</p>}
+
+  const items: Agenda[] = [
+    ...rs.map((r) => {
+      const allDay = r.due.length <= 10;
+      return { key: 'r' + r.id, at: new Date(allDay ? r.due + 'T23:59' : r.due), allDay, title: r.text, done: !!r.done, r };
+    }),
+    ...sched.map((m) => ({
+      key: 'm' + m.id,
+      at: wall(new Date(m.send_at)),
+      allDay: false,
+      title: m.body,
+      done: m.status !== 'scheduled' && m.status !== 'failed',
+      m,
+    })),
+  ].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const upcoming = items.filter((i) => !i.done);
+  const done = items.filter((i) => i.done);
+  const tasksOpen = rs.filter((r) => !r.done).length;
+  const queued = sched.filter((m) => m.status === 'scheduled').length;
+
+  const summary =
+    upcoming.length === 0
+      ? "You're all caught up."
+      : [
+          tasksOpen > 0 && `${tasksOpen} follow-up${tasksOpen === 1 ? '' : 's'} for you`,
+          queued > 0 && `${queued} message${queued === 1 ? '' : 's'} queued for Ruth`,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+  const quick = (
+    <div className="rq">
+      <span className="rq-label">Remind Ruth on WhatsApp</span>
+      <div className="rq-btns">
+        <button onClick={() => send('Remind Mom at 7pm to take her evening pills')}>Tonight at 7 PM</button>
+        <button onClick={() => send('Remind Mom in 2 minutes to take her evening pills')}>In 2 minutes</button>
+        <button onClick={() => send('Remind Ruth')}>Send a nudge now</button>
+      </div>
+    </div>
+  );
+
+  const who = (i: Agenda) =>
+    i.m ? (
+      <span className={`rtag to-ruth st-${i.m.status}`}>
+        <WaIcon /> To Ruth{i.m.status !== 'scheduled' && ` · ${msgStatus[i.m.status]}`}
+      </span>
+    ) : (
+      <span className="rtag for-you">For {i.r?.who || 'you'}</span>
+    );
+
+  const rowActions = (i: Agenda) =>
+    i.m ? (
+      i.m.status === 'scheduled' && (
+        <span className="ract">
+          <button className="link" onClick={() => sendNow(i.m!.id)}>Send now</button>
+          <button className="link quiet" onClick={() => cancel(i.m!.id)}>Cancel</button>
+        </span>
+      )
+    ) : (
+      i.r?.file && (
+        <span className="ract">
+          <a className="link" href={`/api/files/${i.r.file}`}>Add to calendar</a>
+        </span>
+      )
+    );
+
+  const check = (i: Agenda) =>
+    i.r ? (
+      <input
+        type="checkbox"
+        className="rchk"
+        checked={i.done}
+        onChange={() => toggle(i.r!)}
+        aria-label={i.done ? `Mark "${i.title}" not done` : `Mark "${i.title}" done`}
+      />
+    ) : (
+      <span className="rdot" aria-hidden="true">
+        <WaIcon />
+      </span>
+    );
+
+  const empty = (
+    <div className="rempty">
+      <p className="rempty-t">Nothing coming up</p>
+      <p className="rempty-s">When you approve a refill or appeal, CareLoop adds the follow-up here. You can also schedule a WhatsApp reminder for Ruth.</p>
+    </div>
+  );
+
+  const thread = (
+    <div className="rphone" aria-label="WhatsApp with Ruth">
+      <div className="rphone-bar">
+        <span className="ravatar" aria-hidden="true">R</span>
+        <span>
+          <strong>Ruth</strong>
+          <span className="rphone-sub">{msgs?.configured ? 'WhatsApp' : 'WhatsApp preview · not connected'}</span>
+        </span>
+      </div>
+      <div className="rphone-body">
+        {(!msgs || msgs.thread.length === 0) && sched.filter((m) => m.status === 'scheduled').length === 0 && (
+          <p className="rphone-empty">No messages yet.</p>
+        )}
         {msgs?.thread.map((m) => (
           <div key={m.id} className={`bubble ${m.direction}`}>
             {m.body}
-            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'sent_template' ? 'Sent (Twilio template)' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
+            <span className="meta">
+              {new Date(m.created_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: CARE_TZ })}
+              {m.direction === 'out' && m.status === 'preview' && ' · preview'}
+            </span>
           </div>
         ))}
+        {sched
+          .filter((m) => m.status === 'scheduled')
+          .map((m) => (
+            <div key={'s' + m.id} className="bubble out pending">
+              {m.body}
+              <span className="meta">Scheduled · {m.send_at_local}</span>
+            </div>
+          ))}
       </div>
-      {msgs && !msgs.configured && <p className="muted small">WhatsApp isn't connected on this server, so messages show as previews.</p>}
-      <div className="chips">
-        <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
-        <button onClick={() => send('Remind Mom in 2 minutes to take her evening pills')}>Remind Mom in 2 minutes</button>
+    </div>
+  );
+
+  const row = (i: Agenda) => (
+    <li key={i.key} className={`rrow${i.done ? ' is-done' : ''}${i.m ? ' is-msg' : ''}`}>
+      <time className="rwhen">
+        <span>{dayLabel(i.at)}</span>
+        <span className="rwhen-t">{i.allDay ? dateLabel(i.at) : timeLabel(i)}</span>
+      </time>
+      <div className="rmain">
+        <p className={`rtitle${i.m ? ' quote' : ''}`}>{i.title}</p>
+        <div className="rmeta">
+          {who(i)}
+          {i.m?.status === 'failed' && i.m.error && <span className="rerr">{i.m.error.slice(0, 80)}</span>}
+        </div>
       </div>
+      {i.r ? check(i) : rowActions(i)}
+    </li>
+  );
+
+  const lastIn = [...(msgs?.thread || [])].reverse().find((m) => m.direction === 'in');
+  return (
+    <section className="page rp">
+      <header className="rhead">
+        <h1>Reminders</h1>
+        <p className="rsum">{summary}</p>
+      </header>
+      {upcoming.length === 0 ? empty : <ul className="rlist">{upcoming.map(row)}</ul>}
+      {done.length > 0 && (
+        <div className="rdone">
+          <button className="link quiet" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
+            {showDone ? 'Hide' : 'Show'} {done.length} completed
+          </button>
+          {showDone && <ul className="rlist">{done.map(row)}</ul>}
+        </div>
+      )}
+      <section className="rsec">
+        <h2 className="rsec-h">Ruth</h2>
+        <details className="rruth">
+          <summary>
+            <span className="ravatar" aria-hidden="true">R</span>
+            <span className="rruth-m">
+              <strong>{lastIn ? `“${lastIn.body}”` : 'No replies yet'}</strong>
+              <span className="rmeta">
+                {msgs?.thread.length || 0} messages{queued > 0 && ` · ${queued} queued`} · open the chat
+              </span>
+            </span>
+          </summary>
+          {thread}
+        </details>
+      </section>
+      {quick}
     </section>
   );
 }
