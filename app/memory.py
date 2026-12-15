@@ -48,9 +48,17 @@ class CogneeMemory:
     name = "cognee"
 
     def __init__(self) -> None:
+        import os
+        import pathlib
+
+        for var in ("DATA_ROOT_DIRECTORY", "SYSTEM_ROOT_DIRECTORY"):
+            if os.environ.get(var):
+                pathlib.Path(os.environ[var]).mkdir(parents=True, exist_ok=True)
         import cognee  # noqa: F401  (imported lazily: heavy, and reads env at import)
+        from cognee.modules.engine.operations.setup import setup
 
         self.cognee = cognee
+        _run(setup())  # creates the relational tables on a fresh folder; a no-op otherwise
 
     async def _dataset_id(self, dataset: str):
         for ds in await self.cognee.datasets.list_datasets():
