@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9XXY7JHXPQCA8BHZ6KDH0TE",
+  "strategy": "manual-commit",
+  "branch": "feat/voice-whatsapp-reminders",
+  "checkpoints_count": 4,
+  "files_touched": [
+    ".env.example",
+    "README.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "redaction": {
+    "replacements": 65,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 30,
+      "credentialed_uri": 0,
+      "entropy": 35,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
