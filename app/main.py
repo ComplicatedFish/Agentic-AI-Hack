@@ -1,0 +1,294 @@
+"""CareLoop API (FastAPI, one process). Run: uvicorn app.main:app --port 8100
+
+One circle (c_demo), no login: Maya is the user. Approve shows a confirm dialog in the UI.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import logging
+import re
+from contextlib import asynccontextmanager
+from datetime import date
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import actions, ask, calls, config, db, facts, memory, rules, whatsapp
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("careloop")
+
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init()
+    log.info("CareLoop up. memory=%s ask_model=%s today=%s", memory.get().name, config.ASK_MODEL, config.TODAY)
+    yield
+
+
+app = FastAPI(title="CareLoop", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------- models
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    about: str | None = Field(default=None, pattern="^(build)$")
+
+
+class CallIn(BaseModel):
+    contact: str = Field(default="Call", max_length=120)
+    text: str = Field(min_length=3, max_length=2000)
+
+
+class ConfirmIn(BaseModel):
+    accept: list[int] | None = None
+
+
+class ActionIn(BaseModel):
+    kind: str = Field(pattern="^(refax_request|patient_reminder)$")
+    open_item_id: int | None = None
+
+
+class ApproveIn(BaseModel):
+    checked_numbers: bool = False
+
+
+class RejectIn(BaseModel):
+    reason: str = Field(default="Not needed", max_length=500)
+
+
+class ReminderPatch(BaseModel):
+    done: bool
+
+
+# ---------------------------------------------------------------- home
+def _promise_view(p: dict) -> dict:
+    return {"id": p["id"], "who": p["made_by"], "what": p["what"], "due": p["due"], "ref": p["ref"],
+            "overdue": rules.d(p["due"]) < config.TODAY, "source": p["source"]}
+
+
+@app.get("/api/home")
+def home():
+    items = rules.open_items()
+    circle = db.one("SELECT * FROM circles WHERE id=?", [config.CIRCLE_ID]) or {}
+    meds = db.rows("SELECT * FROM medications WHERE circle_id=? AND status='active'", [config.CIRCLE_ID])
+    appeals = db.rows("SELECT * FROM appeals WHERE circle_id=? AND status='not_filed'", [config.CIRCLE_ID])
+    coming = [{"kind": "runout", "title": f"{m['name'].capitalize()} runs out {rules.fmt(rules.runout(m))}",
+               "date": rules.runout(m).isoformat(), "days": (rules.runout(m) - config.TODAY).days,
+               "explain": f"filled {rules.fmt(rules.d(m['last_fill']))} + {m['days_supply']} days"} for m in meds]
+    coming += [{"kind": "deadline", "title": f"Appeal due {rules.fmt(rules.d(a['deadline']))}", "date": a["deadline"],
+                "days": (rules.d(a["deadline"]) - config.TODAY).days, "explain": a["source"]} for a in appeals]
+    coming.sort(key=lambda x: x["date"])
+    promises = db.rows("SELECT * FROM promises WHERE circle_id=? AND status='open' ORDER BY due", [config.CIRCLE_ID])
+    members = db.rows("SELECT id, name, role, relation, status FROM members WHERE circle_id=? AND status='active'", [config.CIRCLE_ID])
+    return {
+        "today": config.TODAY.isoformat(),
+        "circle": circle,
+        "members": members,
+        "needs_you": [i for i in items if i["severity"] in ("urgent", "high")],
+        "other_items": [i for i in items if i["severity"] not in ("urgent", "high")],
+        "waiting_on_others": [_promise_view(p) for p in promises],
+        "coming_up": coming[:3],
+        "pending_actions": len(actions.list_actions("pending")),
+        "memory": memory.get().name,
+    }
+
+
+@app.get("/api/open-items/{item_id}")
+def open_item(item_id: int):
+    i = db.one("SELECT * FROM open_items WHERE id=?", [item_id])
+    if not i:
+        raise HTTPException(404, "No such item")
+    i["rule_inputs"] = db.unj(i["rule_inputs"], {})
+    ev = db.unj(i["evidence"], [])
+    i["evidence"] = []
+    for e in ev:
+        f = facts.get(e) if isinstance(e, str) else None
+        if f:
+            i["evidence"].append({"fact_id": f["id"], "statement": facts.describe(f), "source": f["source_label"],
+                                  "date": rules.fmt(rules.d(f["observed"])), "status": f["status"]})
+        else:
+            i["evidence"].append({"source": e})
+    i["can_draft"] = i["kind"] in ("fact_conflict", "refill_blocked_by_pa", "appeal_deadline", "deadline_collision")
+    return i
+
+
+@app.post("/api/open-items/{item_id}/done")
+def open_item_done(item_id: int):
+    with db.tx() as c:
+        n = c.execute("UPDATE open_items SET status='done', resolved_at=? WHERE id=? AND status='open'", [db.now(), item_id]).rowcount
+        row = c.execute("SELECT kind, dedupe_key FROM open_items WHERE id=?", [item_id]).fetchone()
+        if row and row["kind"] == "promise_overdue":  # done = the promise is settled
+            c.execute("UPDATE promises SET status='done' WHERE id=?", [row["dedupe_key"].split(":", 1)[1]])
+    if not n:
+        raise HTTPException(404, "No open item with that id")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- ask + why
+@app.post("/api/ask")
+def post_ask(body: AskIn):
+    return ask.ask(body.question, body.about)
+
+
+@app.get("/api/answers/{answer_id}/why")
+def get_why(answer_id: int):
+    try:
+        return ask.why(answer_id)
+    except KeyError:
+        raise HTTPException(404, "No such answer")
+
+
+@app.get("/api/memory/graph", response_class=HTMLResponse)
+def memory_graph():
+    return HTMLResponse(memory.graph_html(), headers={"Content-Security-Policy": "frame-ancestors 'self'"})
+
+
+@app.post("/api/memory/improve")
+def memory_improve():
+    return {"improved": memory.improve(), "backend": memory.get().name}
+
+
+@app.get("/api/memory/status")
+def memory_status():
+    log_rows = db.rows("SELECT op, dataset, detail, created_at FROM memory_log ORDER BY id DESC LIMIT 20")
+    return {"backend": memory.get().name, "stats": memory.get().stats(), "recent": log_rows}
+
+
+# ---------------------------------------------------------------- calls
+@app.post("/api/calls")
+def post_call(body: CallIn):
+    return calls.log_call(body.contact, body.text)
+
+
+@app.post("/api/calls/{call_id}/confirm")
+def confirm_call(call_id: int, body: ConfirmIn | None = None):
+    try:
+        return calls.confirm(call_id, body.accept if body else None)
+    except KeyError:
+        raise HTTPException(404, "No such call")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+# ---------------------------------------------------------------- actions
+@app.get("/api/actions")
+def get_actions(status: str | None = None):
+    if status and status not in ("pending", "approved", "rejected"):
+        raise HTTPException(422, "status must be pending, approved or rejected")
+    return actions.list_actions(status)
+
+
+@app.post("/api/actions")
+def post_action(body: ActionIn):
+    return actions.draft(body.kind, body.open_item_id)
+
+
+@app.post("/api/actions/{action_id}/approve")
+def approve_action(action_id: int, body: ApproveIn):
+    try:
+        return actions.approve(action_id, body.checked_numbers)
+    except actions.GateError as e:
+        return JSONResponse(status_code=409, content={"detail": str(e), "numbers": [facts.pretty_phone(n) for n in e.numbers]})
+    except KeyError:
+        raise HTTPException(404, "No such action")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/actions/{action_id}/reject")
+def reject_action(action_id: int, body: RejectIn):
+    try:
+        return actions.reject(action_id, body.reason)
+    except KeyError:
+        raise HTTPException(404, "No such action")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+FILE_RE = re.compile(r"^(refax_\d+\.pdf|followup_\d+\.ics)$")
+
+
+@app.get("/api/files/{name}")
+def get_file(name: str):
+    if not FILE_RE.match(name):  # names from a fixed folder only
+        raise HTTPException(404, "No such file")
+    path = config.OUT_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "No such file")
+    media = "application/pdf" if name.endswith(".pdf") else "text/calendar"
+    return FileResponse(path, media_type=media, filename=name)
+
+
+# ---------------------------------------------------------------- reminders and messages
+@app.get("/api/reminders")
+def get_reminders():
+    return db.rows("SELECT * FROM reminders WHERE circle_id=? ORDER BY done, due", [config.CIRCLE_ID])
+
+
+@app.patch("/api/reminders/{reminder_id}")
+def patch_reminder(reminder_id: int, body: ReminderPatch):
+    with db.tx() as c:
+        n = c.execute("UPDATE reminders SET done=? WHERE id=?", [int(body.done), reminder_id]).rowcount
+    if not n:
+        raise HTTPException(404, "No such reminder")
+    return {"ok": True}
+
+
+@app.get("/api/messages")
+def get_messages():
+    return {"configured": whatsapp.configured(), "thread": whatsapp.thread()}
+
+
+def _twilio_signature_ok(request: Request, params: dict[str, str]) -> bool:
+    if not config.TWILIO_AUTH_TOKEN:
+        return False
+    url = (config.PUBLIC_BASE_URL.rstrip("/") + request.url.path) if config.PUBLIC_BASE_URL else str(request.url)
+    payload = url + "".join(k + params[k] for k in sorted(params))
+    expected = base64.b64encode(hmac.new(config.TWILIO_AUTH_TOKEN.encode(), payload.encode(), hashlib.sha1).digest()).decode()
+    return hmac.compare_digest(expected, request.headers.get("X-Twilio-Signature", ""))
+
+
+@app.post("/api/webhooks/twilio")
+async def twilio_webhook(request: Request):
+    form = await request.form()
+    params = {k: str(v) for k, v in form.items()}
+    if not _twilio_signature_ok(request, params):  # verify first, store nothing otherwise
+        raise HTTPException(403, "Bad signature")
+    whatsapp.record_reply(params.get("From", ""), params.get("Body", ""), params.get("MessageSid"))
+    return Response("<Response></Response>", media_type="application/xml")
+
+
+# ---------------------------------------------------------------- health
+@app.get("/healthz")
+def healthz():
+    try:
+        m = memory.get()
+        m.stats()
+        mem_ok = True
+    except Exception as e:  # report, don't crash
+        log.warning("memory check failed: %s", e)
+        mem_ok = False
+    return {"ok": True, "memory": memory.get().name, "memory_reachable": mem_ok,
+            "anthropic": config.anthropic_configured(), "whatsapp": whatsapp.configured(),
+            "today": config.TODAY.isoformat(), "date": date.today().isoformat()}
+
+
+# ---------------------------------------------------------------- web UI (built React app)
+WEB = config.ROOT / "web" / "dist"
+if WEB.exists():
+    app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        f = WEB / path
+        if path and f.is_file() and WEB in f.resolve().parents:
+            return FileResponse(f)
+        return FileResponse(WEB / "index.html")
