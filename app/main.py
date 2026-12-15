@@ -13,7 +13,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -68,6 +68,10 @@ class RejectIn(BaseModel):
 
 class ReminderPatch(BaseModel):
     done: bool
+
+
+class RecallIn(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
 
 
 # ---------------------------------------------------------------- home
@@ -158,6 +162,13 @@ def memory_graph(dataset: str = "careloop_calls"):
 @app.post("/api/memory/improve")
 def memory_improve():
     return {"improved": memory.improve(), "backend": memory.get().name}
+
+
+@app.post("/api/memory/recall")
+def memory_recall(body: RecallIn):
+    """Runtime Cognee recall over the circle's datasets (used by voice mode's recall_memory tool)."""
+    results = memory.recall(body.query, memory.CIRCLE_DATASETS)
+    return {"backend": memory.get().name, "results": [{"dataset": r.get("dataset"), "text": r["text"]} for r in results[:6]]}
 
 
 @app.get("/api/memory/status")
@@ -283,6 +294,85 @@ async def twilio_webhook(request: Request):
     return Response("<Response></Response>", media_type="application/xml")
 
 
+# ---------------------------------------------------------------- voice mode
+@app.get("/api/voice/context")
+def voice_context():
+    """The record voice mode starts from: open items, promises, coming up, fax facts and conflicts."""
+    h = home()
+    lines = [f"Today is {rules.fmt(config.TODAY)}, {config.TODAY.year}. Patient: Ruth Alvarez (Mom)."]
+    lines.append("Open items (from the rules engine):")
+    lines += [f"- [{i['severity']}] {i['title']}" for i in h["needs_you"] + h["other_items"]] or ["- none"]
+    lines.append("Waiting on others:")
+    lines += [f"- {p['who']}: {p['what']}, due {rules.fmt(rules.d(p['due']))}{' (overdue)' if p['overdue'] else ''}"
+              for p in h["waiting_on_others"]] or ["- none"]
+    lines.append("Coming up:")
+    lines += [f"- {c['title']} ({c['explain']})" for c in h["coming_up"]] or ["- none"]
+    lines.append("Current facts:")
+    lines += [f"- {facts.describe(f)} (source: {f['source_label']}, {rules.fmt(rules.d(f['observed']))})" for f in facts.current()]
+    for c in facts.conflicts():
+        vals = " vs ".join(f"{facts.pretty_phone(f['value'])} ({f['source_label']})" for f in c["facts"])
+        lines.append(f"CONFLICT, do not pick one: {facts.PREDICATE_NAMES.get(c['predicate'], c['predicate'])} for "
+                     f"{facts.SUBJECT_NAMES.get(c['subject'], c['subject'])}: {vals}")
+    lines.append(f"Drafts waiting for Maya's approval: {h['pending_actions']}")
+    return {"text": "\n".join(lines)}
+
+
+@app.websocket("/api/voice/ws")
+async def voice_ws(client: WebSocket):
+    """Relay the browser to the Pipecat bot (voice/bot.py), so UI, voice and webhooks share one origin."""
+    import websockets
+
+    await client.accept()
+    try:
+        upstream = await websockets.connect(config.VOICE_URL, max_size=None, open_timeout=5)
+    except Exception as e:
+        log.warning("voice bot unreachable at %s: %s", config.VOICE_URL, e)
+        await client.close(code=1011, reason="Voice service is not running")
+        return
+
+    async def up():
+        while True:
+            msg = await client.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+            if msg.get("bytes") is not None:
+                await upstream.send(msg["bytes"])
+            elif msg.get("text") is not None:
+                await upstream.send(msg["text"])
+
+    async def down():
+        async for data in upstream:
+            if isinstance(data, bytes):
+                await client.send_bytes(data)
+            else:
+                await client.send_text(data)
+
+    tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        for t in tasks:
+            t.cancel()
+        await upstream.close()
+        try:
+            await client.close()
+        except RuntimeError:
+            pass
+
+
+def _voice_up() -> bool:
+    import urllib.request
+
+    url = config.VOICE_URL.replace("ws://", "http://").replace("wss://", "https://").rsplit("/", 1)[0] + "/healthz"
+    try:
+        with urllib.request.urlopen(url, timeout=1) as r:  # noqa: S310 (fixed localhost URL from config)
+            return r.status == 200
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- health
 @app.get("/healthz")
 def healthz():
@@ -294,7 +384,7 @@ def healthz():
         log.warning("memory check failed: %s", e)
         mem_ok = False
     return {"ok": True, "memory": memory.get().name, "memory_reachable": mem_ok,
-            "anthropic": config.anthropic_configured(), "whatsapp": whatsapp.configured(),
+            "anthropic": config.anthropic_configured(), "whatsapp": whatsapp.configured(), "voice": _voice_up(),
             "today": config.TODAY.isoformat(), "date": date.today().isoformat()}
 
 

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { VoiceButton } from './Voice';
 import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Reminder, Scheduled, Source, Why, api } from './api';
 
 type Tab = 'chat' | 'approvals' | 'reminders';
@@ -244,6 +245,13 @@ export default function App() {
             bot={bot}
             draft={draft}
             openWhy={setWhy}
+            voice={
+              <VoiceButton
+                onUser={(text) => push({ role: 'user', text: '🎙 ' + text })}
+                onBot={(text) => bot('🎙 ' + text)}
+                onTurnEnd={() => void refresh()}
+              />
+            }
           />
         )}
         {tab === 'approvals' && <Approvals actions={actions} refresh={refresh} send={send} />}
@@ -274,6 +282,7 @@ interface ChatProps {
   bot: (text: string | undefined, blocks?: Block[]) => void;
   draft: (what: Action['kind'], itemId?: number) => Promise<void>;
   openWhy: (id: number) => void;
+  voice: React.ReactNode;
 }
 
 function Chat(p: ChatProps) {
@@ -331,12 +340,12 @@ function Chat(p: ChatProps) {
           <div ref={endRef} />
         </div>
       )}
-      <Composer send={p.send} disabled={p.thinking} />
+      <Composer send={p.send} disabled={p.thinking} voice={p.voice} />
     </div>
   );
 }
 
-function Composer({ send, disabled }: { send: (t: string) => void; disabled: boolean }) {
+function Composer({ send, disabled, voice }: { send: (t: string) => void; disabled: boolean; voice?: React.ReactNode }) {
   const [v, setV] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
   const submit = () => {
@@ -376,6 +385,7 @@ function Composer({ send, disabled }: { send: (t: string) => void; disabled: boo
           </svg>
         </button>
       </form>
+      {voice}
       <p className="fine">Logistics only, never medical advice. Nothing is sent without your approval.</p>
     </div>
   );
