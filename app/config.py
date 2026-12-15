@@ -40,6 +40,9 @@ TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 TWILIO_WHATSAPP_FROM = os.environ.get("TWILIO_WHATSAPP_FROM", "")  # e.g. +14155238886 (sandbox)
 RUTH_WHATSAPP_TO = os.environ.get("RUTH_WHATSAPP_TO", "")  # Ruth's test phone, E.164
+# Twilio WhatsApp trial ("Tryout") senders only accept approved templates. When a free-form send is
+# refused with "ContentSid Required", CareLoop sends this template instead (no variables).
+TWILIO_CONTENT_SID = os.environ.get("TWILIO_CONTENT_SID", "")
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")  # for Twilio signature checks
 # "minimal" keeps drug, doctor and condition names off WhatsApp (the spec's default);
 # "detailed" allows them (chosen for the demo).

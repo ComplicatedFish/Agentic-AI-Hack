@@ -42,12 +42,18 @@ def send(body: str, to_number: str | None = None, to_label: str = "Ruth") -> dic
         try:
             from twilio.rest import Client
 
-            msg = Client(config.TWILIO_ACCOUNT_SID, config.TWILIO_AUTH_TOKEN).messages.create(
-                from_="whatsapp:" + config.TWILIO_WHATSAPP_FROM,
-                to="whatsapp:" + to_number,
-                body=body,
-            )
-            status, sid = "sent", msg.sid
+            client = Client(config.TWILIO_ACCOUNT_SID, config.TWILIO_AUTH_TOKEN)
+            args = {"from_": "whatsapp:" + config.TWILIO_WHATSAPP_FROM, "to": "whatsapp:" + to_number}
+            try:
+                msg = client.messages.create(body=body, **args)
+                status = "sent"
+            except Exception as e:
+                # Trial senders refuse free-form text; fall back to the account's approved template.
+                if not (config.TWILIO_CONTENT_SID and "ContentSid" in str(e)):
+                    raise
+                msg = client.messages.create(content_sid=config.TWILIO_CONTENT_SID, **args)
+                status = "sent_template"
+            sid = msg.sid
         except Exception as e:  # show the preview instead of failing the approval
             status, error = "failed", str(e)
     with db.tx() as c:
