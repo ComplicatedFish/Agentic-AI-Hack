@@ -1,0 +1,91 @@
+"""SQLite storage: one file, one circle (c_demo). circle_id is kept so it ports to Postgres later."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS circles (id TEXT PRIMARY KEY, patient TEXT, preferred_name TEXT, owner TEXT);
+CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, circle_id TEXT, name TEXT, role TEXT, relation TEXT, status TEXT DEFAULT 'active');
+CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, circle_id TEXT, name TEXT, fax TEXT, phone TEXT);
+CREATE TABLE IF NOT EXISTS medications (id TEXT PRIMARY KEY, circle_id TEXT, name TEXT, last_fill TEXT, days_supply INTEGER,
+  refills INTEGER, pharmacy TEXT, status TEXT DEFAULT 'active', source TEXT);
+CREATE TABLE IF NOT EXISTS appeals (id TEXT PRIMARY KEY, circle_id TEXT, med_id TEXT, status TEXT, deadline TEXT, filed_at TEXT, source TEXT);
+CREATE TABLE IF NOT EXISTS prior_auths (id TEXT PRIMARY KEY, circle_id TEXT, med_id TEXT, required INTEGER, status TEXT, source TEXT);
+CREATE TABLE IF NOT EXISTS promises (id TEXT PRIMARY KEY, circle_id TEXT, made_by TEXT, what TEXT, due TEXT, ref TEXT,
+  status TEXT DEFAULT 'open', links TEXT DEFAULT '[]', source TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS facts (id TEXT PRIMARY KEY, circle_id TEXT, subject TEXT, predicate TEXT, value TEXT,
+  source TEXT, source_label TEXT, observed TEXT, origin TEXT, dataset TEXT, status TEXT DEFAULT 'current',
+  superseded_by TEXT, card_text TEXT, cognee_data_id TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS open_items (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, kind TEXT, dedupe_key TEXT UNIQUE,
+  severity TEXT, title TEXT, due TEXT, rule_inputs TEXT, evidence TEXT, status TEXT DEFAULT 'open',
+  opened_at TEXT, resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS answers (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, question TEXT, about TEXT,
+  text TEXT, sources TEXT, items TEXT, facts TEXT, recall_log TEXT, engine TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, contact TEXT, text TEXT,
+  extracted TEXT, status TEXT DEFAULT 'pending', cognee_data_id TEXT, created_at TEXT, confirmed_at TEXT);
+CREATE TABLE IF NOT EXISTS actions (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, kind TEXT, open_item_id INTEGER,
+  title TEXT, recipient TEXT, recipient_number TEXT, body TEXT, numbers TEXT, evidence TEXT, status TEXT DEFAULT 'pending',
+  checked_numbers INTEGER DEFAULT 0, decided_by TEXT, decided_at TEXT, reject_reason TEXT, files TEXT DEFAULT '[]',
+  delivery TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, text TEXT, due TEXT, who TEXT,
+  done INTEGER DEFAULT 0, source TEXT, file TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, direction TEXT, channel TEXT,
+  counterpart TEXT, body TEXT, status TEXT, external_id TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS memory_log (id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT, dataset TEXT, detail TEXT, created_at TEXT);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(config.DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+@contextmanager
+def tx() -> Iterator[sqlite3.Connection]:
+    conn = connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init() -> None:
+    with tx() as c:
+        c.executescript(SCHEMA)
+
+
+def rows(sql: str, params: tuple | list = ()) -> list[dict[str, Any]]:
+    with tx() as c:
+        return [dict(r) for r in c.execute(sql, params).fetchall()]
+
+
+def one(sql: str, params: tuple | list = ()) -> dict[str, Any] | None:
+    r = rows(sql, params)
+    return r[0] if r else None
+
+
+def j(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def unj(value: str | None, default: Any = None) -> Any:
+    if not value:
+        return default
+    return json.loads(value)
