@@ -87,7 +87,7 @@ export default function App() {
   const [home, setHome] = useState<Home | null>(null);
   const [actions, setActions] = useState<Action[]>([]);
   const [thinking, setThinking] = useState(false);
-  const [why, setWhy] = useState<number | null>(null);
+  const [why, setWhy] = useState<number | null>(() => Number(new URLSearchParams(location.search).get('why')) || null); // TEMP(why-design): ?why=<id> opens the sheet
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState('');
   const [offline, setOffline] = useState(false);
@@ -786,9 +786,41 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
 
 // ---------------------------------------------------------------- why sheet
 
+// The memory passages come back as an LLM summary plus a trailing "Evidence: chunk N of document ..."
+// list; the list is for debugging, not for Maya.
+const cleanExcerpt = (t?: string) => (t || '').replace(/\n*\s*Evidence:[\s\S]*$/, '').trim();
+const prettyDataset = (d: string) => d.replace(/^careloop_/, '').replace(/^\w/, (c) => c.toUpperCase());
+const KIND_LABEL: Record<Source['kind'], string> = { memory: 'From memory', rule: 'Worked out', fact: 'Saved fact' };
+const parseShortDate = (d?: string | null) => {
+  if (!d) return 0;
+  const t = Date.parse(d.replace(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+/, '') + ' 2026');
+  return Number.isNaN(t) ? 0 : t;
+};
+
+function KindIcon({ kind }: { kind: Source['kind'] }) {
+  const d =
+    kind === 'memory'
+      ? 'M12 3a7 7 0 0 0-7 7c0 2.4 1.2 4.1 2.6 5.4.6.6.9 1.3.9 2.1V19a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2v-1.5c0-.8.3-1.5.9-2.1C17.8 14.1 19 12.4 19 10a7 7 0 0 0-7-7Zm-1.5 15h3v1h-3v-1Z'
+      : kind === 'rule'
+        ? 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm1 3v3h8V5H8Zm0 6v2h2v-2H8Zm3 0v2h2v-2h-2Zm3 0v2h2v-2h-2Zm-6 4v2h2v-2H8Zm3 0v2h2v-2h-2Zm3 0v2h2v-2h-2Z'
+        : 'M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm8 1.5V8h4.5L14 3.5ZM8 12v2h8v-2H8Zm0 4v2h6v-2H8Z';
+  return (
+    <svg className={`wk wk-${kind}`} viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+
 function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
   const [w, setW] = useState<Why | null>(null);
   const [graph, setGraph] = useState(false);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [tab, setTab] = useState<'sources' | 'reasoning' | 'memory'>('sources');
+  const [v, setV] = useState<string>(() => new URLSearchParams(location.search).get('wv') || localStorage.getItem('whyV') || 'a'); // TEMP(why-design)
+  const pickV = (x: string) => {
+    setV(x);
+    localStorage.setItem('whyV', x);
+  };
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     api.why(id).then(setW).catch(() => setW(null));
@@ -797,87 +829,245 @@ function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [id, onClose]);
+  const toggle = (k: string) => setOpen((o) => ({ ...o, [k]: !o[k] }));
+
+  const passages = w ? w.recall.reduce((n, r) => n + r.results, 0) : 0;
+  const datasets = w ? [...new Set(w.recall.flatMap((r) => r.datasets))].map(prettyDataset) : [];
+
+  const conflicts =
+    w &&
+    w.conflicts.map((c, i) => (
+      <section key={i} className="wconf" aria-label="Sources disagree">
+        <p className="wconf-h">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M12 2 1 21h22L12 2Zm1 15h-2v-2h2v2Zm0-4h-2V9h2v4Z" />
+          </svg>
+          Two sources disagree on the {c.predicate}
+        </p>
+        <p className="wconf-s">
+          {c.subject}. CareLoop shows both and won't pick one. Confirm before anything is sent.
+        </p>
+        <div className="wconf-vals">
+          {c.values.map((x) => (
+            <div key={x.value} className="wconf-v">
+              <span className="wconf-num">{x.value}</span>
+              <span className="wconf-src">{x.source}</span>
+              <span className="wconf-date">{x.date}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    ));
+
+  const sourceBody = (src: Source) => {
+    const ex = cleanExcerpt(src.excerpt);
+    const k = 's' + src.n;
+    if (src.kind === 'memory' && ex)
+      return (
+        <>
+          <p className={`wsrc-x${open[k] ? '' : ' clamp'}`}>{ex}</p>
+          {ex.length > 160 && (
+            <button className="wmore" onClick={() => toggle(k)} aria-expanded={!!open[k]}>
+              {open[k] ? 'Show less' : 'Show the full passage'}
+            </button>
+          )}
+        </>
+      );
+    return src.detail ? <p className="wsrc-d">{src.detail.replace(/^Rules engine:\s*/, '')}</p> : null;
+  };
+
+  const sourceCard = (src: Source) => (
+    <li key={src.n} className="wsrc">
+      <span className="wsrc-n" aria-label={`Source ${src.n}`}>
+        {src.n}
+      </span>
+      <div className="wsrc-main">
+        <p className="wsrc-t">{src.label}</p>
+        <p className="wsrc-m">
+          <span className={`wtag wtag-${src.kind}`}>
+            <KindIcon kind={src.kind} />
+            {KIND_LABEL[src.kind]}
+            {src.dataset && ` · ${prettyDataset(src.dataset)}`}
+          </span>
+          {src.date && <span>{src.date}</span>}
+        </p>
+        {sourceBody(src)}
+      </div>
+    </li>
+  );
+
+  const rules =
+    w &&
+    w.rule_inputs.length > 0 && (
+      <ul className="wrules">
+        {w.rule_inputs.map((r) => (
+          <li key={r.title}>
+            <span className="wrules-t">{r.title}</span>
+            {typeof r.inputs.explain === 'string' && <span className="wrules-x">{r.inputs.explain as string}</span>}
+          </li>
+        ))}
+      </ul>
+    );
+
+  const history =
+    w &&
+    w.history.length > 0 && (
+      <ul className="whist">
+        {w.history.map((h, i) => (
+          <li key={i}>
+            <span className="old">{h.statement}</span>
+            <span className="whist-m">Retired · {h.source}, {h.date}</span>
+          </li>
+        ))}
+      </ul>
+    );
+
+  const memory = w && (
+    <div className="wmem">
+      <p>
+        Answered by <strong>{w.engine}</strong> using <strong>{passages} recalled passage{passages === 1 ? '' : 's'}</strong>
+        {datasets.length > 0 && <> from {datasets.join(', ')}</>}.
+      </p>
+      {graph ? (
+        <iframe className="graph" title="Memory graph" src={w.graph_url} sandbox="allow-scripts" />
+      ) : (
+        <button className="ghost wgraph" onClick={() => setGraph(true)}>
+          Show the memory graph
+        </button>
+      )}
+    </div>
+  );
+
+  const fold = (k: string, title: string, count: number, body: React.ReactNode) => (
+    <section className="wfold">
+      <button className="wfold-h" aria-expanded={!!open[k]} onClick={() => toggle(k)}>
+        <span>
+          {title} <span className="wcount">{count}</span>
+        </span>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <path d="m7 10 5 5 5-5H7Z" />
+        </svg>
+      </button>
+      {open[k] && <div className="wfold-b">{body}</div>}
+    </section>
+  );
+
+  let body: React.ReactNode = null;
+  if (w && v === 'a')
+    body = (
+      <>
+        <div className="wstats">
+          <span><strong>{w.sources.length}</strong> sources</span>
+          {w.conflicts.length > 0 && <span className="bad"><strong>{w.conflicts.length}</strong> conflict</span>}
+          <span><strong>{passages}</strong> passages recalled</span>
+        </div>
+        {conflicts}
+        <section className="wsec">
+          <h3 className="wsec-h">Sources</h3>
+          <ol className="wsrcs">{w.sources.map(sourceCard)}</ol>
+        </section>
+        {w.rule_inputs.length > 0 && fold('rules', 'How dates were worked out', w.rule_inputs.length, rules)}
+        {w.history.length > 0 && fold('hist', 'Replaced information', w.history.length, history)}
+        {fold('mem', 'Memory', passages, memory)}
+      </>
+    );
+  if (w && v === 'b')
+    body = (
+      <>
+        {conflicts}
+        <div className="wtabs" role="tablist">
+          {(
+            [
+              ['sources', 'Sources', w.sources.length],
+              ['reasoning', 'Reasoning', w.rule_inputs.length + w.history.length],
+              ['memory', 'Memory', passages],
+            ] as const
+          ).map(([k, label, n]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
+              {label} <span className="wcount">{n}</span>
+            </button>
+          ))}
+        </div>
+        <div role="tabpanel" className="wpanel">
+          {tab === 'sources' && <ol className="wsrcs">{w.sources.map(sourceCard)}</ol>}
+          {tab === 'reasoning' && (
+            <>
+              {rules || <p className="muted">No dates were calculated for this answer.</p>}
+              {history && (
+                <>
+                  <h3 className="wsec-h">Replaced information</h3>
+                  {history}
+                </>
+              )}
+            </>
+          )}
+          {tab === 'memory' && memory}
+        </div>
+      </>
+    );
+  if (w && v === 'c') {
+    const byDate = [...w.sources].sort((x, y) => parseShortDate(x.date) - parseShortDate(y.date));
+    body = (
+      <>
+        {conflicts}
+        <section className="wsec">
+          <h3 className="wsec-h">How CareLoop got here</h3>
+          <ol className="wtl">
+            {byDate.map((src) => (
+              <li key={src.n} className={`wtl-i wtl-${src.kind}`}>
+                <span className="wtl-dot" aria-hidden="true">
+                  <KindIcon kind={src.kind} />
+                </span>
+                <div className="wtl-b">
+                  <p className="wtl-date">{src.date || 'Undated'}</p>
+                  <p className="wsrc-t">
+                    {src.label} <span className="wcite">[{src.n}]</span>
+                  </p>
+                  {sourceBody(src)}
+                </div>
+              </li>
+            ))}
+            <li className="wtl-i wtl-end">
+              <span className="wtl-dot" aria-hidden="true" />
+              <div className="wtl-b">
+                <p className="wtl-date">Today</p>
+                <p className="wsrc-t">The answer</p>
+                <p className="wsrc-d">
+                  {w.engine} combined these with {passages} recalled passage{passages === 1 ? '' : 's'}.
+                </p>
+              </div>
+            </li>
+          </ol>
+        </section>
+        {w.rule_inputs.length > 0 && fold('rules', 'The date math', w.rule_inputs.length, rules)}
+        {w.history.length > 0 && fold('hist', 'Replaced information', w.history.length, history)}
+        <section className="wsec">{memory}</section>
+      </>
+    );
+  }
+
   return (
     <div className="scrim" onClick={onClose}>
-      <aside className="sheet" role="dialog" aria-modal="true" aria-label="Why this answer" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-head">
-          <h2>Why</h2>
-          <button ref={closeRef} className="icon" aria-label="Close" onClick={onClose}>
-            ✕
+      <aside className={`sheet why why-${v}`} role="dialog" aria-modal="true" aria-labelledby="why-title" onClick={(e) => e.stopPropagation()}>
+        <header className="whead">
+          <div>
+            <p className="weye">Why this answer</p>
+            <h2 id="why-title" className="wq">{w ? w.question : 'Loading…'}</h2>
+          </div>
+          <button ref={closeRef} className="icon wclose" aria-label="Close" onClick={onClose}>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6 6.4 5Z" />
+            </svg>
           </button>
+        </header>
+        <div className="wbody">{body}</div>
+        <div className="wv" role="group" aria-label="Design variant">
+          {['a', 'b', 'c'].map((x) => (
+            <button key={x} aria-pressed={v === x} onClick={() => pickV(x)}>
+              {x.toUpperCase()}
+            </button>
+          ))}
         </div>
-        {!w ? (
-          <p className="muted">Loading.</p>
-        ) : (
-          <>
-            <p className="muted small">{w.question}</p>
-            {w.conflicts.map((c, i) => (
-              <section key={i}>
-                <h3>These disagree</h3>
-                <p className="small">{c.subject}, {c.predicate}. CareLoop shows both and doesn't pick.</p>
-                <div className="conflict">
-                  {c.values.map((v) => (
-                    <div key={v.value}>
-                      <span className="num">{v.value}</span>
-                      <span className="cs">{v.source} · {v.date}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ))}
-            <section>
-              <h3>Sources</h3>
-              <ol className="whysrc">
-                {w.sources.map((s) => (
-                  <li key={s.n}>
-                    <strong>{s.label}</strong>
-                    {s.date ? ` · ${s.date}` : ''}
-                    {s.detail && <span className="block small muted">{s.detail}</span>}
-                    {s.excerpt && <span className="block small excerpt">{s.excerpt.slice(0, 280)}</span>}
-                  </li>
-                ))}
-              </ol>
-            </section>
-            {w.rule_inputs.length > 0 && (
-              <section>
-                <h3>How dates were worked out</h3>
-                <ul className="plain small">
-                  {w.rule_inputs.map((r) => (
-                    <li key={r.title}>
-                      <strong>{r.title}</strong>
-                      {typeof r.inputs.explain === 'string' && <span className="block muted">{r.inputs.explain as string}</span>}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {w.history.length > 0 && (
-              <section>
-                <h3>History</h3>
-                <ul className="plain small">
-                  {w.history.map((h, i) => (
-                    <li key={i}>
-                      <span className="old">{h.statement}</span> <span className="muted">retired · {h.source}, {h.date}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            <section>
-              <h3>Memory</h3>
-              <p className="small muted">
-                Answered by {w.engine}. {w.recall.map((r) => `Recalled ${r.results} passages from ${r.datasets.join(', ')} (${r.backend}).`).join(' ')}
-              </p>
-              {graph ? (
-                <iframe className="graph" title="Memory graph" src={w.graph_url} sandbox="allow-scripts" />
-              ) : (
-                <button className="ghost" onClick={() => setGraph(true)}>
-                  Show the memory graph
-                </button>
-              )}
-            </section>
-          </>
-        )}
       </aside>
     </div>
   );
