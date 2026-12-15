@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, circ
   done INTEGER DEFAULT 0, source TEXT, file TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, direction TEXT, channel TEXT,
   counterpart TEXT, body TEXT, status TEXT, external_id TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS scheduled_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, action_id INTEGER,
+  channel TEXT, to_label TEXT, to_number TEXT, body TEXT, send_at TEXT, status TEXT DEFAULT 'scheduled', sid TEXT, error TEXT,
+  created_at TEXT, sent_at TEXT);
 CREATE TABLE IF NOT EXISTS memory_log (id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT, dataset TEXT, detail TEXT, created_at TEXT);
 """
 
@@ -66,9 +69,17 @@ def tx() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# Columns added after the first release; ALTER them into databases made before.
+MIGRATIONS = [("actions", "send_at", "TEXT")]
+
+
 def init() -> None:
     with tx() as c:
         c.executescript(SCHEMA)
+        for table, col, typ in MIGRATIONS:
+            have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+            if col not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 def rows(sql: str, params: tuple | list = ()) -> list[dict[str, Any]]:

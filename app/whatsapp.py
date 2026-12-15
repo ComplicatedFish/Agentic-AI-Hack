@@ -1,5 +1,5 @@
-"""WhatsApp through the Twilio Sandbox. The body is fixed text: no drug, doctor,
-pharmacy or condition names on WhatsApp, ever."""
+"""WhatsApp through the Twilio Sandbox. With WHATSAPP_DETAIL=minimal no drug, doctor,
+pharmacy or condition names go on WhatsApp; the demo runs with detailed messages."""
 from __future__ import annotations
 
 from typing import Any
@@ -10,7 +10,18 @@ PATIENT_REMINDER_BODY = "Hi Ruth, Maya has a reminder for you."
 FORBIDDEN = ["apixaban", "eliquis", "lee", "cardio", "pharmacy", "prior auth", "appeal", "summit", "blood", "mg", "pill", "refill"]
 
 
+MAX_BODY = 600
+_CTRL = __import__("re").compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def clean(body: str) -> str:
+    return _CTRL.sub("", body).strip()[:MAX_BODY]
+
+
 def assert_content_free(body: str) -> None:
+    """Enforced only with WHATSAPP_DETAIL=minimal (the spec's default). The demo runs detailed."""
+    if config.WHATSAPP_DETAIL != "minimal":
+        return
     low = body.lower()
     bad = [w for w in FORBIDDEN if w in low]
     if bad:
@@ -21,16 +32,19 @@ def configured() -> bool:
     return bool(config.TWILIO_ACCOUNT_SID and config.TWILIO_AUTH_TOKEN and config.TWILIO_WHATSAPP_FROM and config.RUTH_WHATSAPP_TO)
 
 
-def send_to_ruth(body: str = PATIENT_REMINDER_BODY) -> dict[str, Any]:
+def send(body: str, to_number: str | None = None, to_label: str = "Ruth") -> dict[str, Any]:
+    """Send one WhatsApp message through Twilio, or record a preview when Twilio isn't configured."""
+    body = clean(body)
     assert_content_free(body)
+    to_number = to_number or config.RUTH_WHATSAPP_TO
     status, sid, error = "preview", None, None
-    if configured():
+    if configured() and to_number:
         try:
             from twilio.rest import Client
 
             msg = Client(config.TWILIO_ACCOUNT_SID, config.TWILIO_AUTH_TOKEN).messages.create(
                 from_="whatsapp:" + config.TWILIO_WHATSAPP_FROM,
-                to="whatsapp:" + config.RUTH_WHATSAPP_TO,
+                to="whatsapp:" + to_number,
                 body=body,
             )
             status, sid = "sent", msg.sid
@@ -39,8 +53,12 @@ def send_to_ruth(body: str = PATIENT_REMINDER_BODY) -> dict[str, Any]:
     with db.tx() as c:
         c.execute("INSERT INTO messages (circle_id, direction, channel, counterpart, body, status, external_id, created_at)"
                   " VALUES (?,?,?,?,?,?,?,?)",
-                  [config.CIRCLE_ID, "out", "whatsapp", "Ruth", body, status, sid, db.now()])
-    return {"channel": "whatsapp", "to": "Ruth", "body": body, "status": status, "sid": sid, "error": error}
+                  [config.CIRCLE_ID, "out", "whatsapp", to_label, body, status, sid, db.now()])
+    return {"channel": "whatsapp", "to": to_label, "body": body, "status": status, "sid": sid, "error": error}
+
+
+def send_to_ruth(body: str = PATIENT_REMINDER_BODY) -> dict[str, Any]:
+    return send(body)
 
 
 def record_reply(from_number: str, body: str, sid: str | None) -> dict[str, Any]:

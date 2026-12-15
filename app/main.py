@@ -4,6 +4,7 @@ One circle (c_demo), no login: Maya is the user. Approve shows a confirm dialog 
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, ask, calls, config, db, facts, memory, rules, whatsapp
+from . import actions, ask, calls, config, db, facts, memory, reminders, rules, whatsapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("careloop")
@@ -28,7 +29,9 @@ log = logging.getLogger("careloop")
 async def lifespan(_app: FastAPI):
     db.init()
     log.info("CareLoop up. memory=%s ask_model=%s today=%s", memory.get().name, config.ASK_MODEL, config.TODAY)
+    sender = asyncio.create_task(reminders.loop())  # sends approved WhatsApp reminders when due
     yield
+    sender.cancel()
 
 
 app = FastAPI(title="CareLoop", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
@@ -52,6 +55,7 @@ class ConfirmIn(BaseModel):
 class ActionIn(BaseModel):
     kind: str = Field(pattern="^(refax_request|patient_reminder)$")
     open_item_id: int | None = None
+    request: str | None = Field(default=None, max_length=300)  # "remind Mom at 7pm to ..." (patient_reminder)
 
 
 class ApproveIn(BaseModel):
@@ -188,7 +192,7 @@ def get_actions(status: str | None = None):
 
 @app.post("/api/actions")
 def post_action(body: ActionIn):
-    return actions.draft(body.kind, body.open_item_id)
+    return actions.draft(body.kind, body.open_item_id, body.request)
 
 
 @app.post("/api/actions/{action_id}/approve")
@@ -240,6 +244,18 @@ def patch_reminder(reminder_id: int, body: ReminderPatch):
         n = c.execute("UPDATE reminders SET done=? WHERE id=?", [int(body.done), reminder_id]).rowcount
     if not n:
         raise HTTPException(404, "No such reminder")
+    return {"ok": True}
+
+
+@app.get("/api/scheduled")
+def get_scheduled():
+    return reminders.list_scheduled()
+
+
+@app.post("/api/scheduled/{scheduled_id}/cancel")
+def cancel_scheduled(scheduled_id: int):
+    if not reminders.cancel(scheduled_id):
+        raise HTTPException(409, "Only a scheduled message can be cancelled")
     return {"ok": True}
 
 

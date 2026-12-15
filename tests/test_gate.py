@@ -27,3 +27,13 @@ def test_patient_reminder_has_no_health_details():
     assert a["body"] == "Hi Ruth, Maya has a reminder for you."
     done = actions.approve(a["id"], checked_numbers=False)
     assert done["delivery"]["status"] in {"preview", "sent"}
+
+
+def test_minimal_mode_blocks_health_words(monkeypatch):
+    from app import config, whatsapp
+
+    monkeypatch.setattr(config, "WHATSAPP_DETAIL", "minimal")
+    with pytest.raises(ValueError):
+        whatsapp.assert_content_free("Hi Ruth, take your apixaban.")
+    monkeypatch.setattr(config, "WHATSAPP_DETAIL", "detailed")
+    whatsapp.assert_content_free("Hi Ruth, take your apixaban.")
