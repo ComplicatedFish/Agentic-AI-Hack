@@ -97,9 +97,22 @@ export interface Action {
   numbers_view: NumberView[];
   needs_check: boolean;
   files: string[];
-  delivery: { channel: string; status: string; body?: string; note?: string } | null;
+  delivery: { channel: string; status: string; body?: string; note?: string; send_at_local?: string } | null;
   reject_reason: string | null;
   checked_numbers: number;
+  send_at: string | null;
+  send_at_local: string;
+}
+
+export interface Scheduled {
+  id: number;
+  action_id: number;
+  to_label: string;
+  body: string;
+  send_at: string;
+  send_at_local: string;
+  status: 'scheduled' | 'sending' | 'sent' | 'preview' | 'failed' | 'cancelled';
+  error: string | null;
 }
 
 export interface CardFact {
@@ -176,10 +189,13 @@ export const api = {
   logCall: (contact: string, text: string) => call<Call>('POST', '/api/calls', { contact, text }),
   confirmCall: (id: number) => call<{ call: Call; changes: Change[] }>('POST', `/api/calls/${id}/confirm`, {}),
   actions: (status?: string) => call<Action[]>('GET', `/api/actions${status ? `?status=${status}` : ''}`),
-  draft: (kind: Action['kind'], open_item_id?: number) => call<Action>('POST', '/api/actions', { kind, open_item_id }),
+  draft: (kind: Action['kind'], open_item_id?: number, request?: string) =>
+    call<Action>('POST', '/api/actions', { kind, open_item_id, request }),
   approve: (id: number, checked_numbers: boolean) => call<Action>('POST', `/api/actions/${id}/approve`, { checked_numbers }),
   reject: (id: number, reason: string) => call<Action>('POST', `/api/actions/${id}/reject`, { reason }),
   reminders: () => call<Reminder[]>('GET', '/api/reminders'),
   setReminder: (id: number, done: boolean) => call<{ ok: boolean }>('PATCH', `/api/reminders/${id}`, { done }),
+  scheduled: () => call<Scheduled[]>('GET', '/api/scheduled'),
+  cancelScheduled: (id: number) => call<{ ok: boolean }>('POST', `/api/scheduled/${id}/cancel`),
   messages: () => call<{ configured: boolean; thread: Message[] }>('GET', '/api/messages'),
 };
