@@ -36,6 +36,8 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPI
 from pipecat.workers.runner import WorkerRunner  # noqa: E402
 
 API = os.environ.get("CARELOOP_API", "http://127.0.0.1:8100")
+# The app on this machine may serve HTTPS with a self-signed cert (HTTPS=1 in run.sh); trust it for localhost only.
+VERIFY = not API.startswith("https://127.0.0.1")
 PORT = int(os.environ.get("VOICE_PORT", "8101"))
 LLM_MODEL = os.environ.get("CARELOOP_VOICE_MODEL", "claude-haiku-5-5")
 STT_MODEL = os.environ.get("CARELOOP_STT_MODEL", "nova-3-general")
@@ -64,14 +66,14 @@ You cannot send anything yourself."""
 
 
 async def _get(path: str) -> dict | list:
-    async with httpx.AsyncClient(base_url=API, timeout=20) as c:
+    async with httpx.AsyncClient(base_url=API, timeout=20, verify=VERIFY) as c:
         r = await c.get(path)
         r.raise_for_status()
         return r.json()
 
 
 async def _post(path: str, body: dict) -> dict:
-    async with httpx.AsyncClient(base_url=API, timeout=30) as c:
+    async with httpx.AsyncClient(base_url=API, timeout=30, verify=VERIFY) as c:
         r = await c.post(path, json=body)
         r.raise_for_status()
         return r.json()
@@ -144,7 +146,7 @@ async def run_bot(websocket: WebSocket) -> None:
             allowed_origins=[],  # the app's relay is the only client; it listens on localhost
         ),
     )
-    stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"], settings=DeepgramSTTService.Settings(model=STT_MODEL))
+    stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"], settings=DeepgramSTTService.Settings(model=STT_MODEL, interim_results=True))
     llm = AnthropicLLMService(
         api_key=os.environ["ANTHROPIC_API_KEY"],
         settings=AnthropicLLMService.Settings(model=LLM_MODEL, system_instruction=VOICE_SYSTEM, max_tokens=400, effort="low"),
