@@ -1,0 +1,13 @@
+for a caregiver agent, how does integration with whatsapp (sending messges, reminders) as well as a voice mode you can talk to (casable, deepgram stt, llm, tts) work
+
+---
+
+entire trail show
+
+---
+
+add or enable entire to this  Agentic-AI-Hack
+
+---
+
+can you make a understandeable "build today" MVP spec based on the spec in ~/proposals/12-careloop-build-spec.html? put it in proposals too. Just focus on what needs to be finished today by the end of the hackathon
