@@ -1,0 +1,1079 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Reminder, Source, Why, api } from './api';
+
+type Tab = 'chat' | 'approvals' | 'reminders';
+
+type Block =
+  | { kind: 'answer'; answer: Answer }
+  | { kind: 'home' }
+  | { kind: 'item'; id: number }
+  | { kind: 'draft'; id: number }
+  | { kind: 'call'; call: Call }
+  | { kind: 'changes'; changes: Change[] }
+  | { kind: 'chips'; options: string[] }
+  | { kind: 'error'; text: string };
+
+interface Msg {
+  id: string;
+  role: 'user' | 'bot';
+  text?: string;
+  blocks?: Block[];
+}
+
+interface UiState {
+  onboarded: boolean;
+  view: 'maya' | 'ruth';
+  msgs: Msg[];
+}
+
+const KEY = 'careloop-ui:v1';
+let seq = 0;
+const uid = () => `${Date.now().toString(36)}${(seq++).toString(36)}`;
+
+function loadUi(): UiState {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return { ...({ onboarded: false, view: 'maya', msgs: [] } as UiState), ...(JSON.parse(raw) as Partial<UiState>) };
+  } catch {
+    /* ignore */
+  }
+  return { onboarded: false, view: 'maya', msgs: [] };
+}
+
+const fmtDate = (iso: string) => {
+  const d = new Date(iso + (iso.length === 10 ? 'T12:00:00' : ''));
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+};
+
+// Where a message goes: structured flows for clear intents, the ask agent for everything else.
+type Intent =
+  | { kind: 'home' }
+  | { kind: 'call'; contact: string; text: string }
+  | { kind: 'draft'; what: 'refax_request' | 'patient_reminder' }
+  | { kind: 'ask'; about?: 'build' };
+
+function route(text: string): Intent {
+  const t = text.toLowerCase().trim();
+  if (/^(what needs me( today)?|today|home|open items)\??$/.test(t)) return { kind: 'home' };
+  const phone = /\d{3}[-. ]?\d{4}/.test(t);
+  if (/^(log( a)? call|i (just )?(called|spoke)|called |spoke )/.test(t) || (phone && /(confirmed|said|told me|re-?faxed)/.test(t))) {
+    const contact = /lee|cardio|office/.test(t)
+      ? "Dr. Lee's office"
+      : /dana|express/.test(t)
+        ? 'Express Scripts'
+        : /summit/.test(t)
+          ? 'Summit Blue'
+          : /pharm/.test(t)
+            ? 'Northbrook Pharmacy'
+            : 'Call';
+    return { kind: 'call', contact, text: text.replace(/^log( a)? call:?\s*/i, '') };
+  }
+  if (/(remind|nudge|message|whatsapp).*(ruth|mom)|(ruth|mom).*(remind|whatsapp)/.test(t)) return { kind: 'draft', what: 'patient_reminder' };
+  if (/(draft|write|prepare).*(re-?fax|fax|request|letter)|^re-?fax/.test(t)) return { kind: 'draft', what: 'refax_request' };
+  if (/why do you (require|need) approval|how (were|was) (you|careloop) built/.test(t)) return { kind: 'ask', about: 'build' };
+  return { kind: 'ask' };
+}
+
+export default function App() {
+  const [ui, setUi] = useState<UiState>(loadUi);
+  const [tab, setTab] = useState<Tab>('chat');
+  const [home, setHome] = useState<Home | null>(null);
+  const [actions, setActions] = useState<Action[]>([]);
+  const [thinking, setThinking] = useState(false);
+  const [why, setWhy] = useState<number | null>(null);
+  const [menu, setMenu] = useState(false);
+  const [toast, setToast] = useState('');
+  const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(ui));
+    } catch {
+      /* ignore */
+    }
+  }, [ui]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [h, a] = await Promise.all([api.home(), api.actions()]);
+      setHome(h);
+      setActions(a);
+      setOffline(false);
+    } catch {
+      setOffline(true);
+    }
+  }, []);
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const push = (m: Omit<Msg, 'id'>) => setUi((u) => ({ ...u, msgs: [...u.msgs, { id: uid(), ...m }] }));
+  const bot = (text: string | undefined, blocks: Block[] = []) => push({ role: 'bot', text, blocks });
+
+  const draft = async (what: Action['kind'], itemId?: number) => {
+    const conflict = home?.needs_you.find((i) => i.kind === 'fact_conflict');
+    const blocked = home?.needs_you.find((i) => i.kind === 'refill_blocked_by_pa');
+    const a = await api.draft(what, itemId ?? (what === 'refax_request' ? (conflict ?? blocked)?.id : undefined));
+    await refresh();
+    if (what === 'patient_reminder') bot("Here's exactly what Ruth would get. It goes out only when you approve it.", [{ kind: 'draft', id: a.id }]);
+    else
+      bot(
+        a.needs_check
+          ? 'Drafted. One of these numbers is part of a conflict, so check it before you approve.'
+          : 'Drafted. Check it, then approve.',
+        [{ kind: 'draft', id: a.id }],
+      );
+  };
+
+  const send = async (text: string) => {
+    if (!text.trim() || thinking) return;
+    setTab('chat');
+    push({ role: 'user', text: text.trim() });
+    setThinking(true);
+    try {
+      const intent = route(text);
+      if (intent.kind === 'home') {
+        await refresh();
+        bot(undefined, [{ kind: 'home' }, { kind: 'chips', options: ["What's unresolved for Mom?", 'Draft the re-fax request', 'Log a call'] }]);
+      } else if (intent.kind === 'call') {
+        if (intent.text.length < 12) {
+          bot('Who did you speak to, and what did they say? Write it the way they said it.', [
+            { kind: 'chips', options: ["Dr. Lee's office confirmed 1-800-555-0100 is retired. They re-faxed to 1-800-555-0142 today."] },
+          ]);
+        } else {
+          const call = await api.logCall(intent.contact, intent.text);
+          bot(call.card.length ? "Here's what this call changes. Check it before I save it." : 'Save this call to the record?', [{ kind: 'call', call }]);
+        }
+      } else if (intent.kind === 'draft') {
+        await draft(intent.what);
+      } else {
+        const answer = await api.ask(text, intent.about);
+        bot(undefined, [{ kind: 'answer', answer }]);
+      }
+    } catch (e) {
+      bot(undefined, [{ kind: 'error', text: e instanceof ApiError ? e.message : "I couldn't reach CareLoop. Is the server running?" }]);
+    } finally {
+      setThinking(false);
+    }
+  };
+
+  const pending = actions.filter((a) => a.status === 'pending').length;
+
+  if (!ui.onboarded) return <Onboarding onDone={() => setUi((u) => ({ ...u, onboarded: true }))} />;
+  if (ui.view === 'ruth') return <Ruth home={home} onBack={() => setUi((u) => ({ ...u, view: 'maya' }))} />;
+
+  return (
+    <div className="shell">
+      <a className="skip" href="#main">Skip to content</a>
+      <header className="bar">
+        <div className="brand">
+          <span className="orb" aria-hidden="true" />
+          <span className="word">CareLoop</span>
+          <span className="pill-sample">Sample data</span>
+        </div>
+        <nav className="seg" aria-label="Sections">
+          {(
+            [
+              ['chat', 'Chat', 0],
+              ['approvals', 'Approvals', pending],
+              ['reminders', 'Reminders', 0],
+            ] as [Tab, string, number][]
+          ).map(([k, label, count]) => (
+            <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}>
+              {label}
+              {count > 0 && (
+                <span className="count" aria-label={`${count} waiting`}>
+                  {count}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+        <div className="bar-right">
+          <button className="ghost" onClick={() => setUi((u) => ({ ...u, view: 'ruth' }))}>
+            Ruth's view
+          </button>
+          <div className="menu-wrap">
+            <button className="icon" aria-label="More" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="4" cy="10" r="1.8" />
+                <circle cx="10" cy="10" r="1.8" />
+                <circle cx="16" cy="10" r="1.8" />
+              </svg>
+            </button>
+            {menu && (
+              <div className="menu" role="menu">
+                <button role="menuitem" onClick={() => { setMenu(false); setUi((u) => ({ ...u, msgs: [] })); setTab('chat'); }}>
+                  New chat
+                </button>
+                <button role="menuitem" onClick={() => { setMenu(false); refresh(); setToast('Refreshed from the server.'); }}>
+                  Refresh
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+      {offline && <div className="banner" role="status">Can't reach the CareLoop server. Start it with ./run.sh, then refresh.</div>}
+
+      <main id="main" className="main">
+        {tab === 'chat' && (
+          <Chat
+            msgs={ui.msgs}
+            home={home}
+            actions={actions}
+            thinking={thinking}
+            send={send}
+            refresh={refresh}
+            bot={bot}
+            draft={draft}
+            openWhy={setWhy}
+          />
+        )}
+        {tab === 'approvals' && <Approvals actions={actions} refresh={refresh} send={send} />}
+        {tab === 'reminders' && <Reminders send={send} />}
+      </main>
+      {why !== null && <WhySheet id={why} onClose={() => setWhy(null)} />}
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- chat
+
+const SUGGEST = [
+  { t: "What's unresolved for Mom?", d: 'Everything open, with sources' },
+  { t: 'Draft the re-fax request', d: 'For Dr. Lee’s office, you approve it' },
+  { t: "Dr. Lee's office confirmed 1-800-555-0100 is retired. They re-faxed to 1-800-555-0142 today.", d: "Dr. Lee's office confirmed the fax number", label: 'Log a call' },
+  { t: 'Remind Ruth', d: 'A WhatsApp nudge, no health details' },
+];
+
+interface ChatProps {
+  msgs: Msg[];
+  home: Home | null;
+  actions: Action[];
+  thinking: boolean;
+  send: (t: string) => void;
+  refresh: () => Promise<void>;
+  bot: (text: string | undefined, blocks?: Block[]) => void;
+  draft: (what: Action['kind'], itemId?: number) => Promise<void>;
+  openWhy: (id: number) => void;
+}
+
+function Chat(p: ChatProps) {
+  const endRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [p.msgs.length, p.thinking]);
+  const empty = p.msgs.length === 0;
+  const urgent = p.home?.needs_you.filter((i) => i.severity === 'urgent').length ?? 0;
+  const name = p.home?.circle.patient?.split(' ')[0] ?? 'Ruth';
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+
+  return (
+    <div className={empty ? 'chat empty' : 'chat'}>
+      {empty ? (
+        <div className="hello">
+          <div className="glow" aria-hidden="true" />
+          <h1>{greet}, Maya</h1>
+          <p className="sub">
+            {p.home ? (urgent > 0 ? `${urgent} urgent things for ${name} today.` : `Nothing urgent for ${name} today.`) : 'Loading.'} Ask about her medicines, calls and letters.
+          </p>
+          <div className="suggest">
+            {SUGGEST.map((x) => (
+              <button key={x.t} onClick={() => p.send(x.t)}>
+                <span className="st">{x.label ?? x.t}</span>
+                <span className="sd">{x.d}</span>
+              </button>
+            ))}
+          </div>
+          <button className="ghost small-btn" onClick={() => p.send('What needs me today?')}>
+            What needs me today?
+          </button>
+        </div>
+      ) : (
+        <div className="thread" aria-live="polite">
+          {p.msgs.map((m) => (
+            <div key={m.id} className={`msg ${m.role}`}>
+              {m.role === 'bot' && <span className="avatar" aria-hidden="true" />}
+              <div className="body">
+                <span className="sr">{m.role === 'bot' ? 'CareLoop:' : 'You:'}</span>
+                {m.text && <p>{m.text}</p>}
+                {m.blocks?.map((b, i) => <BlockView key={i} b={b} {...p} />)}
+              </div>
+            </div>
+          ))}
+          {p.thinking && (
+            <div className="msg bot">
+              <span className="avatar spin" aria-hidden="true" />
+              <div className="body">
+                <p className="shimmer">Checking calls, letters and labels</p>
+              </div>
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
+      )}
+      <Composer send={p.send} disabled={p.thinking} />
+    </div>
+  );
+}
+
+function Composer({ send, disabled }: { send: (t: string) => void; disabled: boolean }) {
+  const [v, setV] = useState('');
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const submit = () => {
+    if (!v.trim() || disabled) return;
+    send(v);
+    setV('');
+  };
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.style.height = 'auto';
+      ref.current.style.height = Math.min(ref.current.scrollHeight, 160) + 'px';
+    }
+  }, [v]);
+  return (
+    <div className="composer-wrap">
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <label htmlFor="box" className="sr">
+          Message CareLoop
+        </label>
+        <textarea
+          id="box"
+          ref={ref}
+          rows={1}
+          value={v}
+          placeholder="Ask, log a call, or draft something"
+          onChange={(e) => setV(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+        <button className="send" aria-label="Send" disabled={disabled || !v.trim()}>
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 16V4M4.5 9.5 10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </form>
+      <p className="fine">Logistics only, never medical advice. Nothing is sent without your approval.</p>
+    </div>
+  );
+}
+
+function Sources({ srcs }: { srcs: Source[] }) {
+  if (!srcs.length) return null;
+  return (
+    <ul className="srcs" aria-label="Sources">
+      {srcs.map((s) => (
+        <li key={s.n} title={s.detail ?? ''}>
+          <span className="n">{s.n}</span>
+          {s.label}
+          {s.date ? ` · ${s.date}` : ''}
+          {s.status && s.status !== 'current' ? ' · retired' : ''}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function AnswerText({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <>
+      {lines.map((line, i) => (
+        <p key={i}>
+          {line.split(/(\[\d+\])/g).map((part, j) =>
+            /^\[\d+\]$/.test(part) ? (
+              <sup key={j} className="cite">
+                {part.slice(1, -1)}
+              </sup>
+            ) : (
+              <span key={j}>{part}</span>
+            ),
+          )}
+        </p>
+      ))}
+    </>
+  );
+}
+
+function sevWord(s: string) {
+  return s === 'urgent' ? 'Urgent' : s === 'high' ? 'High' : 'Normal';
+}
+
+function ItemRow({ it, onOpen, onDone }: { it: OpenItem; onOpen: () => void; onDone: () => void }) {
+  return (
+    <li>
+      <button className="item-main" onClick={onOpen}>
+        <span className={`sev ${it.severity}`}>{sevWord(it.severity)}</span>
+        <span className="it">{it.title}</span>
+        <span className="isrc">{it.due ? `Due ${fmtDate(it.due)} · ` : ''}{it.kind.replace(/_/g, ' ')}</span>
+      </button>
+      <button className="done" onClick={onDone} aria-label={`Mark done: ${it.title}`}>
+        Done
+      </button>
+    </li>
+  );
+}
+
+function BlockView({ b, ...p }: { b: Block } & ChatProps) {
+  switch (b.kind) {
+    case 'error':
+      return <p className="err">{b.text}</p>;
+    case 'chips':
+      return (
+        <div className="chips">
+          {b.options.map((o) => (
+            <button key={o} onClick={() => p.send(o)}>
+              {o.length > 48 ? 'Log the correction call' : o}
+            </button>
+          ))}
+        </div>
+      );
+    case 'answer': {
+      const a = b.answer;
+      return (
+        <div className={a.scope ? 'answer scope' : 'answer'}>
+          <AnswerText text={a.text} />
+          <Sources srcs={a.sources} />
+          <div className="row tight">
+            {!a.scope && (
+              <button className="link" onClick={() => p.openWhy(a.id)}>
+                Why? See sources and conflicts
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    case 'home': {
+      const h = p.home;
+      if (!h) return <p className="muted">Loading.</p>;
+      const markDone = async (id: number) => {
+        await api.itemDone(id);
+        await p.refresh();
+      };
+      return (
+        <div className="homeblock">
+          <h3>Needs you</h3>
+          <ol className="items">
+            {h.needs_you.map((it) => (
+              <ItemRow key={it.id} it={it} onOpen={() => p.bot(undefined, [{ kind: 'item', id: it.id }])} onDone={() => markDone(it.id)} />
+            ))}
+            {h.needs_you.length === 0 && <li className="none">Nothing urgent.</li>}
+          </ol>
+          {h.waiting_on_others.length > 0 && (
+            <>
+              <h3>Waiting on others</h3>
+              <ul className="plain">
+                {h.waiting_on_others.map((w) => (
+                  <li key={w.id}>
+                    <strong>{w.who}</strong>: {w.what}, by {fmtDate(w.due)}
+                    {w.ref ? `, ref ${w.ref}` : ''} {w.overdue && <span className="sev high">Overdue</span>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <h3>Coming up</h3>
+          <ul className="plain">
+            {h.coming_up.map((c) => (
+              <li key={c.title}>
+                <strong>{c.title}</strong> <span className="muted">({c.days} days · {c.explain})</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    }
+    case 'item':
+      return <ItemCard id={b.id} {...p} />;
+    case 'draft': {
+      const a = p.actions.find((x) => x.id === b.id);
+      return a ? <DraftCard a={a} refresh={p.refresh} /> : <p className="muted">Loading draft.</p>;
+    }
+    case 'call':
+      return <CallCard call={b.call} {...p} />;
+    case 'changes':
+      return <Changes changes={b.changes} />;
+  }
+}
+
+function ItemCard({ id, draft, refresh, send }: { id: number } & ChatProps) {
+  const [it, setIt] = useState<ItemDetail | null>(null);
+  useEffect(() => {
+    api.item(id).then(setIt).catch(() => setIt(null));
+  }, [id]);
+  if (!it) return <p className="muted">Loading.</p>;
+  const inputs = it.rule_inputs as Record<string, unknown>;
+  return (
+    <div className="card">
+      <span className={`sev ${it.severity}`}>{sevWord(it.severity)}</span>
+      <p className="strong">{it.title}</p>
+      {typeof inputs.explain === 'string' && <p className="muted small">{inputs.explain}</p>}
+      {it.evidence.length > 0 && (
+        <ul className="srcs">
+          {it.evidence.map((e, i) => (
+            <li key={i}>
+              <span className="n">{i + 1}</span>
+              {e.statement ? `${e.statement} · ` : ''}
+              {e.source}
+              {e.date ? ` · ${e.date}` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="row">
+        {it.can_draft && (
+          <button className="primary" onClick={() => draft('refax_request', it.id)}>
+            Draft next step
+          </button>
+        )}
+        <button className="ghost" onClick={() => send(`Tell me more: ${it.title}`)}>
+          Ask about this
+        </button>
+        {it.status === 'open' && (
+          <button
+            className="ghost"
+            onClick={async () => {
+              await api.itemDone(it.id);
+              await refresh();
+              setIt({ ...it, status: 'done' });
+            }}
+          >
+            Mark done
+          </button>
+        )}
+        {it.status !== 'open' && <span className="ok small">Closed</span>}
+      </div>
+    </div>
+  );
+}
+
+function Changes({ changes }: { changes: Change[] }) {
+  return (
+    <div className="card">
+      <p className="ok">Saved. Here's what changed:</p>
+      <ul className="changes">
+        {changes.map((c, i) => (
+          <li key={i}>
+            <span className={`tag ${c.kind}`}>{c.kind}</span> {c.text}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function CallCard({ call, refresh, bot }: { call: Call } & ChatProps) {
+  const [state, setState] = useState<'ready' | 'saving' | 'learning' | 'done'>(call.status === 'pending' ? 'ready' : 'done');
+  const confirm = async () => {
+    setState('saving');
+    try {
+      const res = await api.confirmCall(call.id);
+      setState('learning');
+      await api.improve();
+      await refresh();
+      setState('done');
+      bot(undefined, [
+        { kind: 'changes', changes: res.changes },
+        { kind: 'chips', options: ["What's the appeal fax number?", "What's unresolved for Mom?"] },
+      ]);
+    } catch (e) {
+      setState('ready');
+      bot(undefined, [{ kind: 'error', text: e instanceof ApiError ? e.message : 'Saving failed.' }]);
+    }
+  };
+  return (
+    <div className="card">
+      <p className="muted small">{call.contact} · today</p>
+      <p>"{call.text}"</p>
+      {call.card.length > 0 && (
+        <table className="ct">
+          <caption className="sr">Facts from this call</caption>
+          <thead>
+            <tr>
+              <th scope="col">What</th>
+              <th scope="col">Now</th>
+              <th scope="col">Replaces</th>
+            </tr>
+          </thead>
+          <tbody>
+            {call.card.map((f, i) => (
+              <tr key={i}>
+                <td>{f.predicate === 'fax_number' ? 'Summit Blue appeals fax' : 'Prior auth faxed to'}</td>
+                <td className="strong">{f.pretty}</td>
+                <td>
+                  {f.replaces.length
+                    ? f.replaces.map((r) => (
+                        <span key={r.fact_id} className="block">
+                          <span className="old">{r.value}</span> <span className="muted small">from {r.source}, {r.date}</span>
+                        </span>
+                      ))
+                    : <span className="muted">New</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="row">
+        {state === 'ready' && (
+          <button className="primary" onClick={confirm}>
+            {call.card.length ? 'Looks right, save' : 'Save call'}
+          </button>
+        )}
+        {state === 'saving' && <span className="shimmer">Saving</span>}
+        {state === 'learning' && <span className="shimmer">Updating memory</span>}
+        {state === 'done' && <span className="ok">Saved to the record.</span>}
+      </div>
+    </div>
+  );
+}
+
+function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) {
+  const [checked, setChecked] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const approve = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      await api.approve(a.id, checked);
+      await refresh();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : 'Approve failed.');
+    } finally {
+      setBusy(false);
+      setConfirm(false);
+    }
+  };
+  const reject = async () => {
+    await api.reject(a.id, 'Declined by Maya');
+    await refresh();
+  };
+  const label = a.status === 'pending' ? 'Needs approval' : a.status === 'approved' ? (a.kind === 'patient_reminder' ? 'Sent' : 'Approved') : 'Not sent';
+  return (
+    <article className={`card draft ${a.status}`} aria-label={a.title}>
+      <div className="dhead">
+        <strong>{a.title}</strong>
+        <span className={`state ${a.status}`}>{label}</span>
+      </div>
+      <p className="muted small">To {a.recipient}</p>
+      <blockquote>{a.body}</blockquote>
+      {a.kind === 'patient_reminder' && <p className="muted small">WhatsApp messages never include health details.</p>}
+      {a.numbers_view.length > 0 && (
+        <ul className="nums">
+          {a.numbers_view.map((n) => (
+            <li key={n.value} className={n.in_conflict ? 'conf' : ''}>
+              <span className="num-s">{n.pretty}</span>
+              <span className="muted small">{n.source ?? 'Contact list'}</span>
+              {n.in_conflict && a.status === 'pending' && <span className="flag">In a conflict</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {a.status === 'pending' && (
+        <>
+          {a.needs_check && (
+            <label className="check">
+              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+              <span>I checked these numbers</span>
+            </label>
+          )}
+          {err && <p className="err">{err}</p>}
+          {confirm ? (
+            <div className="row" role="alertdialog" aria-label="Confirm approval">
+              <span>{a.kind === 'patient_reminder' ? 'Send it to Ruth now?' : 'Approve and prepare the fax?'}</span>
+              <button className="primary" onClick={approve} disabled={busy}>
+                Yes, approve
+              </button>
+              <button className="ghost" onClick={() => setConfirm(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="row">
+              <button className="primary" onClick={() => setConfirm(true)}>
+                Approve
+              </button>
+              <button className="ghost" onClick={reject}>
+                Decline
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {a.status === 'approved' && a.files.length > 0 && (
+        <p className="small">
+          <span className="ok">Ready.</span>{' '}
+          {a.files.map((f) => (
+            <a key={f} className="filelink" href={`/api/files/${f}`}>
+              {f.endsWith('.pdf') ? 'Fax letter (PDF)' : 'Calendar follow-up (.ics)'}
+            </a>
+          ))}
+        </p>
+      )}
+      {a.status === 'approved' && a.delivery?.channel === 'whatsapp' && (
+        <p className="small ok">{a.delivery.status === 'sent' ? 'Sent to Ruth on WhatsApp.' : 'WhatsApp is not connected here, so this is the exact preview Ruth would get.'}</p>
+      )}
+      {a.status === 'rejected' && a.reject_reason && <p className="muted small">{a.reject_reason}</p>}
+    </article>
+  );
+}
+
+// ---------------------------------------------------------------- why sheet
+
+function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
+  const [w, setW] = useState<Why | null>(null);
+  const [graph, setGraph] = useState(false);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    api.why(id).then(setW).catch(() => setW(null));
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [id, onClose]);
+  return (
+    <div className="scrim" onClick={onClose}>
+      <aside className="sheet" role="dialog" aria-modal="true" aria-label="Why this answer" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head">
+          <h2>Why</h2>
+          <button ref={closeRef} className="icon" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        {!w ? (
+          <p className="muted">Loading.</p>
+        ) : (
+          <>
+            <p className="muted small">{w.question}</p>
+            {w.conflicts.map((c, i) => (
+              <section key={i}>
+                <h3>These disagree</h3>
+                <p className="small">{c.subject}, {c.predicate}. CareLoop shows both and doesn't pick.</p>
+                <div className="conflict">
+                  {c.values.map((v) => (
+                    <div key={v.value}>
+                      <span className="num">{v.value}</span>
+                      <span className="cs">{v.source} · {v.date}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+            <section>
+              <h3>Sources</h3>
+              <ol className="whysrc">
+                {w.sources.map((s) => (
+                  <li key={s.n}>
+                    <strong>{s.label}</strong>
+                    {s.date ? ` · ${s.date}` : ''}
+                    {s.detail && <span className="block small muted">{s.detail}</span>}
+                    {s.excerpt && <span className="block small excerpt">{s.excerpt.slice(0, 280)}</span>}
+                  </li>
+                ))}
+              </ol>
+            </section>
+            {w.rule_inputs.length > 0 && (
+              <section>
+                <h3>How dates were worked out</h3>
+                <ul className="plain small">
+                  {w.rule_inputs.map((r) => (
+                    <li key={r.title}>
+                      <strong>{r.title}</strong>
+                      {typeof r.inputs.explain === 'string' && <span className="block muted">{r.inputs.explain as string}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {w.history.length > 0 && (
+              <section>
+                <h3>History</h3>
+                <ul className="plain small">
+                  {w.history.map((h, i) => (
+                    <li key={i}>
+                      <span className="old">{h.statement}</span> <span className="muted">retired · {h.source}, {h.date}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            <section>
+              <h3>Memory</h3>
+              <p className="small muted">
+                Answered by {w.engine}. {w.recall.map((r) => `Recalled ${r.results} passages from ${r.datasets.join(', ')} (${r.backend}).`).join(' ')}
+              </p>
+              {graph ? (
+                <iframe className="graph" title="Memory graph" src={w.graph_url} sandbox="allow-scripts" />
+              ) : (
+                <button className="ghost" onClick={() => setGraph(true)}>
+                  Show the memory graph
+                </button>
+              )}
+            </section>
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- tabs
+
+function Approvals({ actions, refresh, send }: { actions: Action[]; refresh: () => Promise<void>; send: (t: string) => void }) {
+  const pending = actions.filter((a) => a.status === 'pending');
+  const past = actions.filter((a) => a.status !== 'pending');
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+  return (
+    <section className="page">
+      <h1>Approvals</h1>
+      <p className="sub">Nothing goes out until you approve it.</p>
+      {pending.length === 0 && (
+        <div className="emptycard">
+          <p>Nothing waiting.</p>
+          <div className="chips center">
+            <button onClick={() => send('Draft the re-fax request')}>Draft the re-fax request</button>
+            <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
+          </div>
+        </div>
+      )}
+      {pending.map((a) => (
+        <DraftCard key={a.id} a={a} refresh={refresh} />
+      ))}
+      {past.length > 0 && (
+        <>
+          <h2>Done</h2>
+          {past.map((a) => (
+            <DraftCard key={a.id} a={a} refresh={refresh} />
+          ))}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Reminders({ send }: { send: (t: string) => void }) {
+  const [rs, setRs] = useState<Reminder[]>([]);
+  const [msgs, setMsgs] = useState<{ configured: boolean; thread: Message[] } | null>(null);
+  const load = useCallback(() => {
+    api.reminders().then(setRs).catch(() => setRs([]));
+    api.messages().then(setMsgs).catch(() => setMsgs(null));
+  }, []);
+  useEffect(load, [load]);
+  const toggle = async (r: Reminder) => {
+    await api.setReminder(r.id, !r.done);
+    load();
+  };
+  return (
+    <section className="page">
+      <h1>Reminders</h1>
+      <p className="sub">Follow-ups CareLoop set when you approved something, and messages to Ruth.</p>
+      <ul className="rems">
+        {rs.map((r) => (
+          <li key={r.id} className={r.done ? 'donerem' : ''}>
+            <label className="check">
+              <input type="checkbox" checked={!!r.done} onChange={() => toggle(r)} />
+              <span>
+                {r.done ? <s>{r.text}</s> : <strong>{r.text}</strong>}
+                <span className="muted small block">
+                  {r.due.length > 10 ? fmtDate(r.due.slice(0, 10)) + ', ' + r.due.slice(11, 16) : fmtDate(r.due)} · {r.who}
+                  {r.file && (
+                    <>
+                      {' · '}
+                      <a href={`/api/files/${r.file}`}>Add to calendar</a>
+                    </>
+                  )}
+                </span>
+              </span>
+            </label>
+          </li>
+        ))}
+        {rs.length === 0 && <li className="none">No reminders yet.</li>}
+      </ul>
+      <h2>Ruth's WhatsApp</h2>
+      <div className="phone" aria-label="Messages to Ruth">
+        {msgs && msgs.thread.length === 0 && <p className="muted small">No messages yet.</p>}
+        {msgs?.thread.map((m) => (
+          <div key={m.id} className={`bubble ${m.direction}`}>
+            {m.body}
+            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
+          </div>
+        ))}
+      </div>
+      {msgs && !msgs.configured && <p className="muted small">WhatsApp isn't connected on this server, so messages show as previews.</p>}
+      <div className="chips">
+        <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- onboarding and Ruth
+
+function Onboarding({ onDone }: { onDone: () => void }) {
+  const [step, setStep] = useState(0);
+  const [name, setName] = useState('Ruth Alvarez');
+  const [rel, setRel] = useState('Daughter');
+  const [via, setVia] = useState('WhatsApp');
+  const first = name.split(' ')[0] || 'them';
+  return (
+    <main className="onb" id="main">
+      <div className="glow" aria-hidden="true" />
+      <div className="onb-card">
+        {step > 0 ? (
+          <button className="back" onClick={() => setStep(step - 1)}>
+            Back
+          </button>
+        ) : (
+          <span className="back-sp" />
+        )}
+        <p className="muted small">Step {step + 1} of 4</p>
+        {step === 0 && (
+          <>
+            <h1>Your parent's medicine paperwork, in one conversation.</h1>
+            <p className="sub">CareLoop remembers every call, letter and refill date, and tells you what needs you.</p>
+            <button className="primary big" onClick={() => setStep(1)}>
+              Get started
+            </button>
+            <button className="ghost big" onClick={onDone}>
+              Explore with sample data
+            </button>
+          </>
+        )}
+        {step === 1 && (
+          <form onSubmit={(e) => { e.preventDefault(); setStep(2); }}>
+            <label htmlFor="n">
+              <h1>Who are you caring for?</h1>
+            </label>
+            <input id="n" className="field" value={name} onChange={(e) => setName(e.target.value)} required />
+            <p className="muted small">This demo uses the sample circle for Ruth Alvarez.</p>
+            <button className="primary big">Continue</button>
+          </form>
+        )}
+        {step === 2 && (
+          <form onSubmit={(e) => { e.preventDefault(); setStep(3); }}>
+            <fieldset>
+              <legend>
+                <h1>How are you related to {first}?</h1>
+              </legend>
+              <div className="opts">
+                {['Daughter', 'Son', 'Partner', 'Friend or aide'].map((r) => (
+                  <label key={r} className={rel === r ? 'opt on' : 'opt'}>
+                    <input type="radio" name="rel" checked={rel === r} onChange={() => setRel(r)} /> {r}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <button className="primary big">Continue</button>
+          </form>
+        )}
+        {step === 3 && (
+          <form onSubmit={(e) => { e.preventDefault(); onDone(); }}>
+            <fieldset>
+              <legend>
+                <h1>How should {first} get reminders?</h1>
+              </legend>
+              <div className="opts">
+                {['WhatsApp', 'Text message'].map((r) => (
+                  <label key={r} className={via === r ? 'opt on' : 'opt'}>
+                    <input type="radio" name="via" checked={via === r} onChange={() => setVia(r)} /> {r}
+                  </label>
+                ))}
+              </div>
+              <p className="muted small">Reminders never include health details. You approve each one.</p>
+            </fieldset>
+            <button className="primary big">Start chatting</button>
+          </form>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
+  const [i, setI] = useState(0);
+  const [calling, setCalling] = useState('');
+  const runout = home?.coming_up.find((c) => c.kind === 'runout');
+  const day = runout ? new Date(runout.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' }) : '';
+  const helpers = home?.members ?? [];
+  const cards = [
+    <>
+      <p className="r-eyebrow">Hello Ruth</p>
+      <p className="r-big">Maya is taking care of your pill refill.</p>
+      <p className="r-mid">You don't need to do anything today.</p>
+    </>,
+    <>
+      <p className="r-eyebrow">Good to know</p>
+      <p className="r-big">{runout ? `Your pills last until ${day}.` : 'Your pills are on track.'}</p>
+      <p className="r-mid">Maya will tell you when the refill is ready.</p>
+    </>,
+    <>
+      <p className="r-eyebrow">Your helpers</p>
+      <div className="r-helpers">
+        {helpers.map((m) => (
+          <button key={m.id} className="r-btn light" onClick={() => setCalling(m.name)}>
+            <span className="face big" aria-hidden="true">
+              {m.name[0]}
+            </span>{' '}
+            Call {m.name}
+          </button>
+        ))}
+      </div>
+      {calling && (
+        <p className="r-mid" role="status">
+          Calling {calling}...
+        </p>
+      )}
+    </>,
+  ];
+  return (
+    <div className="ruth">
+      <header className="r-bar">
+        <span className="word">CareLoop</span>
+        <button className="ghost" onClick={onBack}>
+          Back to Maya's view
+        </button>
+      </header>
+      <main id="main" className="r-main">
+        <div className="r-card" aria-live="polite">
+          {cards[i]}
+        </div>
+        <div className="r-nav">
+          {i > 0 ? (
+            <button className="r-btn light" onClick={() => setI(i - 1)}>
+              Back
+            </button>
+          ) : (
+            <span />
+          )}
+          {i < cards.length - 1 && (
+            <button className="r-btn" onClick={() => setI(i + 1)}>
+              Next
+            </button>
+          )}
+        </div>
+        <p className="r-dots" aria-label={`${i + 1} of ${cards.length}`}>
+          {cards.map((_, k) => (
+            <span key={k} className={k === i ? 'on' : ''} />
+          ))}
+        </p>
+      </main>
+    </div>
+  );
+}
