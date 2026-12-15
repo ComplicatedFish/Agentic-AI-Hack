@@ -37,8 +37,10 @@ PHONE_RE = re.compile(r"(?:\+?1[-. ]?)?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}")
 
 def describe(f: dict[str, Any]) -> str:
     subj = SUBJECT_NAMES.get(f["subject"], f["subject"])
-    pred = PREDICATE_NAMES.get(f["predicate"], f["predicate"].replace("_", " "))
     val = pretty_phone(f["value"]) if f["value"].startswith("+") else f["value"]
+    if f["predicate"] == "pa_submitted_to_fax":
+        return f"The prior auth for {subj} was faxed to {val}"
+    pred = PREDICATE_NAMES.get(f["predicate"], f["predicate"].replace("_", " "))
     return f"{subj} {pred} {val}"
 
 

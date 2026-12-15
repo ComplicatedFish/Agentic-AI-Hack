@@ -19,7 +19,7 @@ DATASET_LABELS = {
     "careloop_calls": "Call notes",
     "careloop_insurance": "Insurance letter",
     "careloop_schedule": "Pill label and refill schedule",
-    "careloop_checkpoints": "CareLoop build decision (Entire checkpoint)",
+    "careloop_checkpoints": "CareLoop build decision",
 }
 
 SYSTEM = """You are CareLoop, a memory assistant for a family caring for Ruth Alvarez (78, "Mom").
@@ -105,7 +105,8 @@ class Turn:
             label = DATASET_LABELS.get(ds, "Memory")
             first = r["text"].strip().splitlines()[0][:80] if r["text"].strip() else ""
             n = self.add({"key": f"mem:{hash(r['text'])}", "kind": "memory", "label": label, "detail": first,
-                          "dataset": ds, "date": _date_in(r["text"]), "excerpt": r["text"][:600]})
+                          "dataset": ds, "date": "Dec 15" if ds == "careloop_checkpoints" else _date_in(r["text"]),
+                          "excerpt": r["text"][:600]})
             self.texts.append(r["text"])
             out.append({"ref": n, "dataset": ds, "text": r["text"][:900]})
         return out
@@ -113,14 +114,18 @@ class Turn:
     def list_open_items(self) -> list[dict[str, Any]]:
         out = []
         for i in rules.open_items():
-            n = self.add({"key": f"item:{i['id']}", "kind": "rule", "label": "CareLoop rules engine",
-                          "detail": i["title"], "date": rules.fmt(config.TODAY), "item_id": i["id"]})
             self.item_ids.append(i["id"])
             ev_refs = []
-            for fid in i["evidence"]:
-                f = facts.get(fid) if isinstance(fid, str) and fid.startswith("f") else None
+            for ev in i["evidence"]:
+                f = facts.get(ev) if isinstance(ev, str) and re.fullmatch(r"f\d+", ev) else None
                 if f:
                     ev_refs.append(self._fact_ref(f))
+                elif isinstance(ev, str):
+                    label, when = source_label(ev)
+                    ev_refs.append(self.add({"key": f"src:{label}", "kind": "rule", "label": label, "date": when,
+                                             "detail": f"Rules engine: {i['title']}", "item_id": i["id"]}))
+            n = ev_refs[0] if ev_refs else self.add({"key": f"item:{i['id']}", "kind": "rule", "label": "CareLoop rules engine",
+                                                     "detail": i["title"], "date": rules.fmt(config.TODAY), "item_id": i["id"]})
             entry = {"ref": n, "kind": i["kind"], "severity": i["severity"], "title": i["title"], "due": i["due"],
                      "rule_inputs": i["rule_inputs"], "evidence_refs": ev_refs}
             self.texts.append(json.dumps(entry))
@@ -160,6 +165,26 @@ class Turn:
         if name == "get_facts":
             return self.get_facts(str(args.get("predicate") or "any"), bool(args.get("include_history")))
         raise ValueError(f"unknown tool {name}")
+
+
+SOURCE_LABELS = {
+    "med_schedule.md": ("Pill bottle label", "Thu Nov 19"),
+    "insurance_letter.md p1": ("Summit Blue denial letter, page 1", "Thu Dec 3"),
+    "insurance_letter.md p2": ("Summit Blue denial letter, page 2", "Thu Dec 3"),
+    "call_log.md#1": ("Call with Dana, Express Scripts (ref A-4471)", "Sat Nov 28"),
+    "call_log.md#2": ("Call with Priya, Dr. Lee's office", "Tue Dec 1"),
+}
+
+
+def source_label(ev: str) -> tuple[str, str | None]:
+    if ev in SOURCE_LABELS:
+        return SOURCE_LABELS[ev]
+    if ev.startswith("action "):
+        return ("Your approval in CareLoop", None)
+    if ev.startswith("call "):
+        call = db.one("SELECT contact, created_at FROM calls WHERE id=?", [ev.split()[1]])
+        return (f"Call with {call['contact']}" if call else "Logged call", None)
+    return (ev, None)
 
 
 def _date_in(text: str) -> str | None:
@@ -217,18 +242,15 @@ def _offline_answer(turn: Turn) -> str:
     mem = turn.recall_memory(turn.question)
 
     if turn.about == "build":
+        mem += turn.recall_memory("Decision Why approval gate auto-send stale fax number approve")
         if not mem:
             return "I don't have the build decision in memory yet."
-        r = mem[0]
-        why = re.search(r"Why:(.+?)(?:\n\n|Now:)", r["text"], re.S)
-        decision = re.search(r"Decision:(.+?)(?:\n\n|Why:)", r["text"], re.S)
-        parts = []
-        if decision:
-            parts.append(" ".join(decision.group(1).split()))
-        if why:
-            parts.append(" ".join(why.group(1).split()))
-        text = " ".join(parts) or r["text"][:400]
-        return f"{text} [{r['ref']}]"
+        def para(prefix: str) -> dict | None:
+            return next((r for r in mem if r["text"].lstrip().startswith(prefix)), None)
+        parts = [p for p in (para("Decision:"), para("Why:")) if p]
+        if not parts:
+            return f"{mem[0]['text'][:500]} [{mem[0]['ref']}]"
+        return " ".join(f"{' '.join(p['text'].split())} [{p['ref']}]" for p in parts)
 
     fact_rows = turn.get_facts("any", include_history=True)
     fs = [f for f in fact_rows if "ref" in f]
@@ -297,10 +319,21 @@ def _renumber(text: str, turn: Turn) -> tuple[str, list[dict[str, Any]]]:
             order.append(n)
     if not order:  # nothing cited: show what was used
         order = [s["n"] for s in turn.sources[:5]]
-    remap = {old: i + 1 for i, old in enumerate(order)}
-    text = re.sub(r"\[(\d+)\]", lambda m: f"[{remap[int(m.group(1))]}]" if int(m.group(1)) in remap else "", text)
-    srcs = []
+    # sources with the same label and date share one number
+    remap: dict[int, int] = {}
+    seen: dict[tuple, int] = {}
     for old in order:
+        s = next(x for x in turn.sources if x["n"] == old)
+        key = (s["label"], s.get("date"))
+        if key not in seen:
+            seen[key] = len(seen) + 1
+        remap[old] = seen[key]
+    text = re.sub(r"\[(\d+)\]", lambda m: f"[{remap[int(m.group(1))]}]" if int(m.group(1)) in remap else "", text)
+    text = re.sub(r"(\[\d+\])(\1)+", r"\1", text)  # [2][2] -> [2]
+    srcs: list[dict[str, Any]] = []
+    for old in order:
+        if any(x["n"] == remap[old] for x in srcs):
+            continue
         s = dict(next(x for x in turn.sources if x["n"] == old))
         s["n"] = remap[old]
         s.pop("key", None)

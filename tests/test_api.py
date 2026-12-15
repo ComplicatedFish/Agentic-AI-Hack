@@ -48,3 +48,11 @@ def test_demo_script():
 def test_twilio_webhook_rejects_unsigned():
     c = TestClient(app)
     assert c.post("/api/webhooks/twilio", data={"Body": "hi", "From": "whatsapp:+1"}).status_code == 403
+
+
+def test_why_approval_answers_from_checkpoint():
+    seeder.seed(with_memory=True)
+    c = TestClient(app)
+    a = c.post("/api/ask", json={"question": "Why do you require approval?"}).json()
+    assert a["recall"][0]["datasets"] == ["careloop_checkpoints"]
+    assert "0100" in a["text"] and a["sources"][0]["dataset"] == "careloop_checkpoints"
