@@ -1271,11 +1271,16 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
       <p className="r-eyebrow">Your helpers</p>
       <div className="r-helpers">
         {helpers.map((m) => (
-          <button key={m.id} className="r-btn light" onClick={() => setCalling(m.name)}>
-            <span className="face big" aria-hidden="true">
+          <button key={m.id} className="r-call" onClick={() => setCalling(m.name)}>
+            <span className="r-face" aria-hidden="true">
               {m.name[0]}
-            </span>{' '}
-            Call {m.name}
+            </span>
+            <span className="r-call-name">Call {m.name}</span>
+            <span className="r-call-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26">
+                <path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8Z" />
+              </svg>
+            </span>
           </button>
         ))}
       </div>
@@ -1298,13 +1303,16 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
         <div className="r-card" aria-live="polite">
           {cards[i]}
         </div>
+        <p className="r-dots" aria-label={`${i + 1} of ${cards.length}`}>
+          {cards.map((_, k) => (
+            <span key={k} className={k === i ? 'on' : ''} />
+          ))}
+        </p>
         <div className="r-nav">
-          {i > 0 ? (
+          {i > 0 && (
             <button className="r-btn light" onClick={() => setI(i - 1)}>
               Back
             </button>
-          ) : (
-            <span />
           )}
           {i < cards.length - 1 && (
             <button className="r-btn" onClick={() => setI(i + 1)}>
@@ -1312,11 +1320,6 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
             </button>
           )}
         </div>
-        <p className="r-dots" aria-label={`${i + 1} of ${cards.length}`}>
-          {cards.map((_, k) => (
-            <span key={k} className={k === i ? 'on' : ''} />
-          ))}
-        </p>
       </main>
     </div>
   );
