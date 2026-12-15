@@ -1,0 +1,3 @@
+# Direct dependencies of memory_app.py. Transitive deps come from cognee.
+cognee==1.6.13
+python-dotenv==1.2.4

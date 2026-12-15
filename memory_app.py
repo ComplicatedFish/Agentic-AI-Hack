@@ -1,11 +1,17 @@
 """Cognee success check from the problem statement: `load` once, quit, then `ask` in a fresh process."""
 import asyncio
+import os
 import pathlib
 import sys
 
 from dotenv import load_dotenv
 
 load_dotenv()  # reads ./.env (LLM_API_KEY etc.) before cognee loads its config
+
+# dlt (used by cognee) serializes data with orjson by default. orjson has unfixed
+# heap-overflow bugs in dumps() (SNYK-PYTHON-ORJSON-24169316, -24223713), so use
+# dlt's simplejson backend instead. Must be set before cognee/dlt is imported.
+os.environ.setdefault("DLT_USE_JSON", "simplejson")
 
 import cognee  # noqa: E402
 
