@@ -43,10 +43,21 @@ SCHEMA = {
 
 SYSTEM = f"""Extract logistics facts from a caregiver's call note. Today is {config.TODAY.isoformat()}.
 Known subject: {APPEALS} = Summit Blue Part D Coverage Determinations and Appeals.
-Predicates: fax_number (the number appeals and prior auths should be faxed to; a number described as
-retired, wrong or old is NOT a current fax_number), pa_submitted_to_fax (where the prior auth was actually
-faxed). Only extract what the note says. Promises are things someone said they would do, with a due date
-(YYYY-MM-DD) if one is given."""
+
+Predicates:
+- fax_number: the number appeals and prior auths for Summit Blue should be faxed to now. A number the note
+  calls retired, wrong, old or out of service is never a fax_number. When the note retires one number and
+  someone then faxed, re-faxed or sent the paperwork to another number, that other number is the working
+  fax_number: extract it as fax_number.
+- pa_submitted_to_fax: the number the prior auth was actually faxed or re-faxed to.
+One number can be both. Then return two facts, one per predicate.
+
+Example. Note: "The office said 1-800-555-0001 is retired. They re-faxed the PA to 1-800-555-0002 today."
+facts: [{{"subject": "{APPEALS}", "predicate": "fax_number", "value": "+18005550002"}},
+        {{"subject": "{APPEALS}", "predicate": "pa_submitted_to_fax", "value": "+18005550002"}}]
+
+Only extract what the note says. Values are E.164 (+1 and ten digits). Promises are things someone said
+they would do, with a due date (YYYY-MM-DD) if one is given."""
 
 
 def _rule_extract(text: str) -> dict[str, Any]:
@@ -81,6 +92,10 @@ def extract(text: str) -> tuple[dict[str, Any], str]:
         if got is not None:
             for f in got.get("facts", []):
                 f["value"] = facts.to_e164(f["value"])
+            # Belt and braces: a predicate the rule extractor finds and the model left out
+            # (e.g. "retired X ... re-faxed to Y" gives both fax_number and pa_submitted_to_fax).
+            have = {f["predicate"] for f in got.get("facts", [])}
+            got.setdefault("facts", []).extend(f for f in _rule_extract(text)["facts"] if f["predicate"] not in have)
             return got, config.FAST_MODEL
     return _rule_extract(text), "rules"
 

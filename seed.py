@@ -52,6 +52,9 @@ def seed(with_memory: bool = True, wipe: bool = True) -> dict:
     y = load_yaml()
     seed_sql(y)
     loaded = []
+    if with_memory and wipe:
+        for ds in memory.DATASETS:  # re-seeding must not duplicate what Cognee already holds
+            memory.get().empty(ds)
     if with_memory:
         for name, ds in memory.SOURCE_FILES.items():
             memory.add_source(config.SAMPLE_DIR / name, ds)
