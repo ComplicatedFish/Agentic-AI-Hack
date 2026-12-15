@@ -111,7 +111,7 @@ export interface Scheduled {
   body: string;
   send_at: string;
   send_at_local: string;
-  status: 'scheduled' | 'sending' | 'sent' | 'preview' | 'failed' | 'cancelled';
+  status: 'scheduled' | 'sending' | 'sent' | 'sent_template' | 'preview' | 'failed' | 'cancelled';
   error: string | null;
 }
 
@@ -196,6 +196,7 @@ export const api = {
   reminders: () => call<Reminder[]>('GET', '/api/reminders'),
   setReminder: (id: number, done: boolean) => call<{ ok: boolean }>('PATCH', `/api/reminders/${id}`, { done }),
   scheduled: () => call<Scheduled[]>('GET', '/api/scheduled'),
+  sendScheduledNow: (id: number) => call<{ id: number; status: string; error: string | null }>('POST', `/api/scheduled/${id}/send-now`),
   cancelScheduled: (id: number) => call<{ ok: boolean }>('POST', `/api/scheduled/${id}/cancel`),
   messages: () => call<{ configured: boolean; thread: Message[] }>('GET', '/api/messages'),
 };

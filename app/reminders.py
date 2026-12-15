@@ -161,13 +161,23 @@ def run_due(at: datetime | None = None) -> list[dict[str, Any]]:
             res = whatsapp.send(row["body"], row["to_number"], row["to_label"])
         except Exception as e:  # never leave a row stuck in 'sending'
             res = {"status": "failed", "sid": None, "error": str(e)}
-        status = "sent" if res["status"] in ("sent", "preview") else "failed"
+        status = res["status"] if res["status"] in ("sent", "sent_template", "preview") else "failed"
         with db.tx() as c:
             c.execute("UPDATE scheduled_messages SET status=?, sid=?, error=?, sent_at=? WHERE id=?",
-                      [status if res["status"] != "preview" else "preview", res.get("sid"), res.get("error"), db.now(), r["id"]])
+                      [status, res.get("sid"), res.get("error"), db.now(), r["id"]])
         log.info("scheduled message %s -> %s", r["id"], res["status"])
         done.append({"id": r["id"], **res})
     return done
+
+
+def send_now(scheduled_id: int) -> bool:
+    """Move a scheduled reminder's time to now; the next loop pass (or this call) sends it."""
+    with db.tx() as c:
+        n = c.execute("UPDATE scheduled_messages SET send_at=? WHERE id=? AND status='scheduled'",
+                      [datetime.now(timezone.utc).isoformat(timespec="seconds"), scheduled_id]).rowcount
+    if n:
+        run_due()
+    return n > 0
 
 
 def cancel(scheduled_id: int) -> bool:

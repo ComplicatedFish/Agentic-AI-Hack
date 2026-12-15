@@ -263,6 +263,13 @@ def get_scheduled():
     return reminders.list_scheduled()
 
 
+@app.post("/api/scheduled/{scheduled_id}/send-now")
+def send_scheduled_now(scheduled_id: int):
+    if not reminders.send_now(scheduled_id):
+        raise HTTPException(409, "Only a scheduled message can be sent now")
+    return db.one("SELECT id, status, error FROM scheduled_messages WHERE id=?", [scheduled_id])
+
+
 @app.post("/api/scheduled/{scheduled_id}/cancel")
 def cancel_scheduled(scheduled_id: int):
     if not reminders.cancel(scheduled_id):
