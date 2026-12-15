@@ -1,0 +1,4 @@
+pipecat-ai[deepgram,anthropic,websocket]==1.18.0
+httpx
+python-dotenv
+uvicorn

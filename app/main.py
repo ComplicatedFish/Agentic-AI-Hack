@@ -4,6 +4,7 @@ One circle (c_demo), no login: Maya is the user. Approve shows a confirm dialog 
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -12,12 +13,12 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, ask, calls, config, db, facts, memory, rules, whatsapp
+from . import actions, ask, calls, config, db, facts, memory, reminders, rules, whatsapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("careloop")
@@ -28,7 +29,9 @@ log = logging.getLogger("careloop")
 async def lifespan(_app: FastAPI):
     db.init()
     log.info("CareLoop up. memory=%s ask_model=%s today=%s", memory.get().name, config.ASK_MODEL, config.TODAY)
+    sender = asyncio.create_task(reminders.loop())  # sends approved WhatsApp reminders when due
     yield
+    sender.cancel()
 
 
 app = FastAPI(title="CareLoop", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
@@ -52,6 +55,7 @@ class ConfirmIn(BaseModel):
 class ActionIn(BaseModel):
     kind: str = Field(pattern="^(refax_request|patient_reminder)$")
     open_item_id: int | None = None
+    request: str | None = Field(default=None, max_length=300)  # "remind Mom at 7pm to ..." (patient_reminder)
 
 
 class ApproveIn(BaseModel):
@@ -64,6 +68,10 @@ class RejectIn(BaseModel):
 
 class ReminderPatch(BaseModel):
     done: bool
+
+
+class RecallIn(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
 
 
 # ---------------------------------------------------------------- home
@@ -156,6 +164,13 @@ def memory_improve():
     return {"improved": memory.improve(), "backend": memory.get().name}
 
 
+@app.post("/api/memory/recall")
+def memory_recall(body: RecallIn):
+    """Runtime Cognee recall over the circle's datasets (used by voice mode's recall_memory tool)."""
+    results = memory.recall(body.query, memory.CIRCLE_DATASETS)
+    return {"backend": memory.get().name, "results": [{"dataset": r.get("dataset"), "text": r["text"]} for r in results[:6]]}
+
+
 @app.get("/api/memory/status")
 def memory_status():
     log_rows = db.rows("SELECT op, dataset, detail, created_at FROM memory_log ORDER BY id DESC LIMIT 20")
@@ -188,7 +203,7 @@ def get_actions(status: str | None = None):
 
 @app.post("/api/actions")
 def post_action(body: ActionIn):
-    return actions.draft(body.kind, body.open_item_id)
+    return actions.draft(body.kind, body.open_item_id, body.request)
 
 
 @app.post("/api/actions/{action_id}/approve")
@@ -243,6 +258,25 @@ def patch_reminder(reminder_id: int, body: ReminderPatch):
     return {"ok": True}
 
 
+@app.get("/api/scheduled")
+def get_scheduled():
+    return reminders.list_scheduled()
+
+
+@app.post("/api/scheduled/{scheduled_id}/send-now")
+def send_scheduled_now(scheduled_id: int):
+    if not reminders.send_now(scheduled_id):
+        raise HTTPException(409, "Only a scheduled message can be sent now")
+    return db.one("SELECT id, status, error FROM scheduled_messages WHERE id=?", [scheduled_id])
+
+
+@app.post("/api/scheduled/{scheduled_id}/cancel")
+def cancel_scheduled(scheduled_id: int):
+    if not reminders.cancel(scheduled_id):
+        raise HTTPException(409, "Only a scheduled message can be cancelled")
+    return {"ok": True}
+
+
 @app.get("/api/messages")
 def get_messages():
     return {"configured": whatsapp.configured(), "thread": whatsapp.thread()}
@@ -267,6 +301,85 @@ async def twilio_webhook(request: Request):
     return Response("<Response></Response>", media_type="application/xml")
 
 
+# ---------------------------------------------------------------- voice mode
+@app.get("/api/voice/context")
+def voice_context():
+    """The record voice mode starts from: open items, promises, coming up, fax facts and conflicts."""
+    h = home()
+    lines = [f"Today is {rules.fmt(config.TODAY)}, {config.TODAY.year}. Patient: Ruth Alvarez (Mom)."]
+    lines.append("Open items (from the rules engine):")
+    lines += [f"- [{i['severity']}] {i['title']}" for i in h["needs_you"] + h["other_items"]] or ["- none"]
+    lines.append("Waiting on others:")
+    lines += [f"- {p['who']}: {p['what']}, due {rules.fmt(rules.d(p['due']))}{' (overdue)' if p['overdue'] else ''}"
+              for p in h["waiting_on_others"]] or ["- none"]
+    lines.append("Coming up:")
+    lines += [f"- {c['title']} ({c['explain']})" for c in h["coming_up"]] or ["- none"]
+    lines.append("Current facts:")
+    lines += [f"- {facts.describe(f)} (source: {f['source_label']}, {rules.fmt(rules.d(f['observed']))})" for f in facts.current()]
+    for c in facts.conflicts():
+        vals = " vs ".join(f"{facts.pretty_phone(f['value'])} ({f['source_label']})" for f in c["facts"])
+        lines.append(f"CONFLICT, do not pick one: {facts.PREDICATE_NAMES.get(c['predicate'], c['predicate'])} for "
+                     f"{facts.SUBJECT_NAMES.get(c['subject'], c['subject'])}: {vals}")
+    lines.append(f"Drafts waiting for Maya's approval: {h['pending_actions']}")
+    return {"text": "\n".join(lines)}
+
+
+@app.websocket("/api/voice/ws")
+async def voice_ws(client: WebSocket):
+    """Relay the browser to the Pipecat bot (voice/bot.py), so UI, voice and webhooks share one origin."""
+    import websockets
+
+    await client.accept()
+    try:
+        upstream = await websockets.connect(config.VOICE_URL, max_size=None, open_timeout=5)
+    except Exception as e:
+        log.warning("voice bot unreachable at %s: %s", config.VOICE_URL, e)
+        await client.close(code=1011, reason="Voice service is not running")
+        return
+
+    async def up():
+        while True:
+            msg = await client.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+            if msg.get("bytes") is not None:
+                await upstream.send(msg["bytes"])
+            elif msg.get("text") is not None:
+                await upstream.send(msg["text"])
+
+    async def down():
+        async for data in upstream:
+            if isinstance(data, bytes):
+                await client.send_bytes(data)
+            else:
+                await client.send_text(data)
+
+    tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        for t in tasks:
+            t.cancel()
+        await upstream.close()
+        try:
+            await client.close()
+        except RuntimeError:
+            pass
+
+
+def _voice_up() -> bool:
+    import urllib.request
+
+    url = config.VOICE_URL.replace("ws://", "http://").replace("wss://", "https://").rsplit("/", 1)[0] + "/healthz"
+    try:
+        with urllib.request.urlopen(url, timeout=1) as r:  # noqa: S310 (fixed localhost URL from config)
+            return r.status == 200
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- health
 @app.get("/healthz")
 def healthz():
@@ -278,7 +391,7 @@ def healthz():
         log.warning("memory check failed: %s", e)
         mem_ok = False
     return {"ok": True, "memory": memory.get().name, "memory_reachable": mem_ok,
-            "anthropic": config.anthropic_configured(), "whatsapp": whatsapp.configured(),
+            "anthropic": config.anthropic_configured(), "whatsapp": whatsapp.configured(), "voice": _voice_up(),
             "today": config.TODAY.isoformat(), "date": date.today().isoformat()}
 
 

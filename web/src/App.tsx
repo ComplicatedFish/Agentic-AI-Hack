@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Reminder, Source, Why, api } from './api';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { VoiceButton } from './Voice';
+import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Reminder, Scheduled, Source, Why, api } from './api';
 
 type Tab = 'chat' | 'approvals' | 'reminders';
 
@@ -18,6 +19,7 @@ interface Msg {
   role: 'user' | 'bot';
   text?: string;
   blocks?: Block[];
+  live?: boolean; // voice mode: still being spoken
 }
 
 interface UiState {
@@ -49,7 +51,7 @@ const fmtDate = (iso: string) => {
 type Intent =
   | { kind: 'home' }
   | { kind: 'call'; contact: string; text: string }
-  | { kind: 'draft'; what: 'refax_request' | 'patient_reminder' }
+  | { kind: 'draft'; what: 'refax_request' | 'patient_reminder'; request?: string }
   | { kind: 'ask'; about?: 'build' };
 
 function route(text: string): Intent {
@@ -68,7 +70,12 @@ function route(text: string): Intent {
             : 'Call';
     return { kind: 'call', contact, text: text.replace(/^log( a)? call:?\s*/i, '') };
   }
-  if (/(remind|nudge|message|whatsapp).*(ruth|mom)|(ruth|mom).*(remind|whatsapp)/.test(t)) return { kind: 'draft', what: 'patient_reminder' };
+  if (/(remind|nudge|message|whatsapp|text).*(ruth|mom)|(ruth|mom).*(remind|whatsapp)/.test(t)) {
+    // "Remind Ruth" alone sends the standard nudge; with a time or a task it becomes a scheduled reminder.
+    const rest = t.replace(/^(remind|nudge|message|whatsapp|text)\s+(ruth|mom)/, '');
+    const specific = /\b(to|at|in|tonight|tomorrow|morning|evening|am|pm)\b/.test(rest);
+    return { kind: 'draft', what: 'patient_reminder', request: specific ? text.trim() : undefined };
+  }
   if (/(draft|write|prepare).*(re-?fax|fax|request|letter)|^re-?fax/.test(t)) return { kind: 'draft', what: 'refax_request' };
   if (/why do you (require|need) approval|how (were|was) (you|careloop) built/.test(t)) return { kind: 'ask', about: 'build' };
   return { kind: 'ask' };
@@ -115,12 +122,18 @@ export default function App() {
   const push = (m: Omit<Msg, 'id'>) => setUi((u) => ({ ...u, msgs: [...u.msgs, { id: uid(), ...m }] }));
   const bot = (text: string | undefined, blocks: Block[] = []) => push({ role: 'bot', text, blocks });
 
-  const draft = async (what: Action['kind'], itemId?: number) => {
+  const draft = async (what: Action['kind'], itemId?: number, request?: string) => {
     const conflict = home?.needs_you.find((i) => i.kind === 'fact_conflict');
     const blocked = home?.needs_you.find((i) => i.kind === 'refill_blocked_by_pa');
-    const a = await api.draft(what, itemId ?? (what === 'refax_request' ? (conflict ?? blocked)?.id : undefined));
+    const a = await api.draft(what, itemId ?? (what === 'refax_request' ? (conflict ?? blocked)?.id : undefined), request);
     await refresh();
-    if (what === 'patient_reminder') bot("Here's exactly what Ruth would get. It goes out only when you approve it.", [{ kind: 'draft', id: a.id }]);
+    if (what === 'patient_reminder')
+      bot(
+        a.send_at
+          ? `Here's the WhatsApp message for Ruth, set for ${a.send_at_local}. It's scheduled only when you approve it.`
+          : "Here's exactly what Ruth would get. It goes out only when you approve it.",
+        [{ kind: 'draft', id: a.id }],
+      );
     else
       bot(
         a.needs_check
@@ -150,7 +163,7 @@ export default function App() {
           bot(call.card.length ? "Here's what this call changes. Check it before I save it." : 'Save this call to the record?', [{ kind: 'call', call }]);
         }
       } else if (intent.kind === 'draft') {
-        await draft(intent.what);
+        await draft(intent.what, undefined, intent.request);
       } else {
         const answer = await api.ask(text, intent.about);
         bot(undefined, [{ kind: 'answer', answer }]);
@@ -233,6 +246,21 @@ export default function App() {
             bot={bot}
             draft={draft}
             openWhy={setWhy}
+            voice={
+              <VoiceButton
+                onLine={(l) =>
+                  setUi((u) => {
+                    const i = u.msgs.findIndex((m) => m.id === l.id);
+                    const m: Msg = { id: l.id, role: l.role, text: l.text, live: l.live };
+                    if (i < 0) return { ...u, msgs: [...u.msgs, m] };
+                    const msgs = u.msgs.slice();
+                    msgs[i] = { ...msgs[i], ...m };
+                    return { ...u, msgs };
+                  })
+                }
+                onTurnEnd={() => void refresh()}
+              />
+            }
           />
         )}
         {tab === 'approvals' && <Approvals actions={actions} refresh={refresh} send={send} />}
@@ -250,7 +278,7 @@ const SUGGEST = [
   { t: "What's unresolved for Mom?", d: 'Everything open, with sources' },
   { t: 'Draft the re-fax request', d: 'For Dr. Lee’s office, you approve it' },
   { t: "Dr. Lee's office confirmed 1-800-555-0100 is retired. They re-faxed to 1-800-555-0142 today.", d: "Dr. Lee's office confirmed the fax number", label: 'Log a call' },
-  { t: 'Remind Ruth', d: 'A WhatsApp nudge, no health details' },
+  { t: 'Remind Mom at 7pm to take her evening pills', d: 'A WhatsApp reminder, sent at that time' },
 ];
 
 interface ChatProps {
@@ -263,6 +291,7 @@ interface ChatProps {
   bot: (text: string | undefined, blocks?: Block[]) => void;
   draft: (what: Action['kind'], itemId?: number) => Promise<void>;
   openWhy: (id: number) => void;
+  voice: React.ReactNode;
 }
 
 function Chat(p: ChatProps) {
@@ -300,7 +329,7 @@ function Chat(p: ChatProps) {
       ) : (
         <div className="thread" aria-live="polite">
           {p.msgs.map((m) => (
-            <div key={m.id} className={`msg ${m.role}`}>
+            <div key={m.id} className={`msg ${m.role}${m.live ? ' live' : ''}`}>
               {m.role === 'bot' && <span className="avatar" aria-hidden="true" />}
               <div className="body">
                 <span className="sr">{m.role === 'bot' ? 'CareLoop:' : 'You:'}</span>
@@ -320,12 +349,12 @@ function Chat(p: ChatProps) {
           <div ref={endRef} />
         </div>
       )}
-      <Composer send={p.send} disabled={p.thinking} />
+      <Composer send={p.send} disabled={p.thinking} voice={p.voice} />
     </div>
   );
 }
 
-function Composer({ send, disabled }: { send: (t: string) => void; disabled: boolean }) {
+function Composer({ send, disabled, voice }: { send: (t: string) => void; disabled: boolean; voice?: React.ReactNode }) {
   const [v, setV] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
   const submit = () => {
@@ -365,6 +394,7 @@ function Composer({ send, disabled }: { send: (t: string) => void; disabled: boo
           </svg>
         </button>
       </form>
+      {voice}
       <p className="fine">Logistics only, never medical advice. Nothing is sent without your approval.</p>
     </div>
   );
@@ -663,7 +693,18 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
     await api.reject(a.id, 'Declined by Maya');
     await refresh();
   };
-  const label = a.status === 'pending' ? 'Needs approval' : a.status === 'approved' ? (a.kind === 'patient_reminder' ? 'Sent' : 'Approved') : 'Not sent';
+  const label =
+    a.status === 'pending'
+      ? 'Needs approval'
+      : a.status === 'approved'
+        ? a.kind === 'patient_reminder'
+          ? a.delivery?.status === 'scheduled'
+            ? `Scheduled, ${a.delivery.send_at_local ?? a.send_at_local}`
+            : a.delivery?.status === 'preview'
+              ? 'Preview'
+              : 'Sent'
+          : 'Approved'
+        : 'Not sent';
   return (
     <article className={`card draft ${a.status}`} aria-label={a.title}>
       <div className="dhead">
@@ -672,7 +713,11 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
       </div>
       <p className="muted small">To {a.recipient}</p>
       <blockquote>{a.body}</blockquote>
-      {a.kind === 'patient_reminder' && <p className="muted small">WhatsApp messages never include health details.</p>}
+      {a.kind === 'patient_reminder' && a.send_at && (
+        <p className="small">
+          <strong>Sends on WhatsApp {a.send_at_local}</strong>
+        </p>
+      )}
       {a.numbers_view.length > 0 && (
         <ul className="nums">
           {a.numbers_view.map((n) => (
@@ -695,7 +740,13 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
           {err && <p className="err">{err}</p>}
           {confirm ? (
             <div className="row" role="alertdialog" aria-label="Confirm approval">
-              <span>{a.kind === 'patient_reminder' ? 'Send it to Ruth now?' : 'Approve and prepare the fax?'}</span>
+              <span>
+                {a.kind === 'patient_reminder'
+                  ? a.send_at
+                    ? `Schedule it for ${a.send_at_local}?`
+                    : 'Send it to Ruth now?'
+                  : 'Approve and prepare the fax?'}
+              </span>
               <button className="primary" onClick={approve} disabled={busy}>
                 Yes, approve
               </button>
@@ -871,11 +922,21 @@ function Approvals({ actions, refresh, send }: { actions: Action[]; refresh: () 
 function Reminders({ send }: { send: (t: string) => void }) {
   const [rs, setRs] = useState<Reminder[]>([]);
   const [msgs, setMsgs] = useState<{ configured: boolean; thread: Message[] } | null>(null);
+  const [sched, setSched] = useState<Scheduled[]>([]);
   const load = useCallback(() => {
     api.reminders().then(setRs).catch(() => setRs([]));
+    api.scheduled().then(setSched).catch(() => setSched([]));
     api.messages().then(setMsgs).catch(() => setMsgs(null));
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 10000); // scheduled messages flip to Sent on their own
+    return () => clearInterval(t);
+  }, [load]);
+  const cancel = async (id: number) => {
+    await api.cancelScheduled(id).catch(() => undefined);
+    load();
+  };
   const toggle = async (r: Reminder) => {
     await api.setReminder(r.id, !r.done);
     load();
@@ -906,19 +967,53 @@ function Reminders({ send }: { send: (t: string) => void }) {
         ))}
         {rs.length === 0 && <li className="none">No reminders yet.</li>}
       </ul>
+      <h2>Scheduled for Ruth</h2>
+      <ul className="rems">
+        {sched.map((m) => (
+          <li key={m.id} className={m.status === 'cancelled' ? 'donerem' : ''}>
+            <span>
+              <strong>{m.body}</strong>
+              <span className="muted small block">
+                WhatsApp · {m.send_at_local} ·{' '}
+                {m.status === 'scheduled'
+                  ? 'Scheduled'
+                  : m.status === 'preview'
+                    ? 'Preview (WhatsApp not connected)'
+                    : m.status === 'failed'
+                      ? `Failed${m.error ? ': ' + m.error.slice(0, 80) : ''}`
+                      : m.status === 'sent_template'
+                        ? 'Sent (Twilio template)'
+                        : m.status.charAt(0).toUpperCase() + m.status.slice(1)}
+              </span>
+            </span>
+            {m.status === 'scheduled' && (
+              <span className="row">
+                <button className="ghost" onClick={async () => { await api.sendScheduledNow(m.id).catch(() => undefined); load(); }}>
+                  Send now
+                </button>
+                <button className="ghost" onClick={() => cancel(m.id)}>
+                  Cancel
+                </button>
+              </span>
+            )}
+          </li>
+        ))}
+        {sched.length === 0 && <li className="none">Nothing scheduled. Try "Remind Mom at 7pm to take her evening pills".</li>}
+      </ul>
       <h2>Ruth's WhatsApp</h2>
       <div className="phone" aria-label="Messages to Ruth">
         {msgs && msgs.thread.length === 0 && <p className="muted small">No messages yet.</p>}
         {msgs?.thread.map((m) => (
           <div key={m.id} className={`bubble ${m.direction}`}>
             {m.body}
-            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
+            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'sent_template' ? 'Sent (Twilio template)' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
           </div>
         ))}
       </div>
       {msgs && !msgs.configured && <p className="muted small">WhatsApp isn't connected on this server, so messages show as previews.</p>}
       <div className="chips">
         <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
+        <button onClick={() => send('Remind Mom in 2 minutes to take her evening pills')}>Remind Mom in 2 minutes</button>
       </div>
     </section>
   );

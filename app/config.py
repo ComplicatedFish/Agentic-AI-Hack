@@ -40,7 +40,19 @@ TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 TWILIO_WHATSAPP_FROM = os.environ.get("TWILIO_WHATSAPP_FROM", "")  # e.g. +14155238886 (sandbox)
 RUTH_WHATSAPP_TO = os.environ.get("RUTH_WHATSAPP_TO", "")  # Ruth's test phone, E.164
+# Twilio WhatsApp trial ("Tryout") senders only accept approved templates. When a free-form send is
+# refused with "ContentSid Required", CareLoop sends this template instead (no variables).
+TWILIO_CONTENT_SID = os.environ.get("TWILIO_CONTENT_SID", "")
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")  # for Twilio signature checks
+# "minimal" keeps drug, doctor and condition names off WhatsApp (the spec's default);
+# "detailed" allows them (chosen for the demo).
+WHATSAPP_DETAIL = os.environ.get("WHATSAPP_DETAIL", "detailed").lower()
+# Ruth's timezone: "at 7pm" means 7 PM here. Reminders use the real clock, not CARELOOP_TODAY.
+CARELOOP_TZ = os.environ.get("CARELOOP_TZ", "America/Los_Angeles")
+
+# Voice mode: a Pipecat bot in its own process (voice/bot.py); the app relays the browser to it.
+DEEPGRAM_API_KEY = os.environ.get("DEEPGRAM_API_KEY", "")
+VOICE_URL = os.environ.get("VOICE_URL", "ws://127.0.0.1:8101/ws")
 
 
 def anthropic_configured() -> bool:

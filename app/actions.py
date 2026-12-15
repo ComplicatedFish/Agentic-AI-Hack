@@ -8,7 +8,7 @@ from typing import Any
 
 from fpdf import FPDF
 
-from . import config, db, facts, rules, whatsapp
+from . import config, db, facts, reminders, rules, whatsapp
 
 APPEALS = "org:summit-blue:partd-cd-appeals"
 KINDS = {"refax_request", "patient_reminder"}
@@ -47,6 +47,7 @@ def present(a: dict[str, Any]) -> dict[str, Any]:
     a["evidence"] = db.unj(a.get("evidence"), [])
     a["files"] = db.unj(a.get("files"), [])
     a["delivery"] = db.unj(a.get("delivery"), None)
+    a["send_at_local"] = reminders.fmt_local(a.get("send_at"))
     in_conflict = facts.numbers_in_conflict()
     a["numbers_view"] = [
         {"value": n, "pretty": facts.pretty_phone(n), "in_conflict": n in in_conflict,
@@ -65,12 +66,15 @@ def list_actions(status: str | None = None) -> list[dict[str, Any]]:
     return [present(r) for r in rs]
 
 
-def draft(kind: str, open_item_id: int | None = None) -> dict[str, Any]:
+def draft(kind: str, open_item_id: int | None = None, request: str | None = None) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValueError(f"unknown action kind {kind}")
-    existing = db.one("SELECT * FROM actions WHERE circle_id=? AND kind=? AND status='pending'", [config.CIRCLE_ID, kind])
-    if existing:  # one pending draft per kind; drafting again returns it
+    request = (request or "").strip()
+    existing = None if request else db.one("SELECT * FROM actions WHERE circle_id=? AND kind=? AND status='pending' AND send_at IS NULL",
+                                           [config.CIRCLE_ID, kind])
+    if existing:  # one pending plain draft per kind; drafting again returns it
         return present(existing)
+    send_at = None
     if kind == "refax_request":
         lee = db.one("SELECT * FROM contacts WHERE id='ct_lee'")
         fax = _letter_fax()
@@ -94,21 +98,23 @@ def draft(kind: str, open_item_id: int | None = None) -> dict[str, Any]:
             "evidence": [fax["id"]] + [s["id"] for s in sent],
         }
     else:
+        parsed = reminders.parse_request(request) if request else None
+        send_at = parsed["send_at"] if parsed else None
         row = {
-            "title": "WhatsApp reminder for Ruth",
+            "title": f"WhatsApp reminder for Ruth, {parsed['send_at_local']}" if parsed else "WhatsApp reminder for Ruth",
             "recipient": "Ruth (WhatsApp)",
             "recipient_number": config.RUTH_WHATSAPP_TO or None,
-            "body": whatsapp.PATIENT_REMINDER_BODY,
+            "body": parsed["body"] if parsed else whatsapp.PATIENT_REMINDER_BODY,
             "numbers": [],
-            "evidence": [],
+            "evidence": [request] if request else [],
         }
         whatsapp.assert_content_free(row["body"])
     with db.tx() as c:
         cur = c.execute(
-            "INSERT INTO actions (circle_id, kind, open_item_id, title, recipient, recipient_number, body, numbers, evidence, status, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?)",
+            "INSERT INTO actions (circle_id, kind, open_item_id, title, recipient, recipient_number, body, numbers, evidence, status, send_at, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?)",
             [config.CIRCLE_ID, kind, open_item_id, row["title"], row["recipient"], row["recipient_number"], row["body"],
-             db.j(row["numbers"]), db.j(row["evidence"]), db.now()],
+             db.j(row["numbers"]), db.j(row["evidence"]), send_at, db.now()],
         )
         new_id = cur.lastrowid
     return present(_row(new_id))
@@ -172,10 +178,14 @@ def approve(action_id: int, checked_numbers: bool, by: str = "Maya") -> dict[str
                       [config.CIRCLE_ID, summary + ", ref A-4471", follow.isoformat() + "T09:00", "Maya", f"action {a['id']}", files[-1], db.now()])
         delivery = {"channel": "fax", "status": "ready", "note": "PDF ready to fax to Dr. Lee's office."}
     elif a["kind"] == "patient_reminder":
-        delivery = whatsapp.send_to_ruth(a["body"])
+        delivery = reminders.schedule(a)
+        when = delivery.get("send_at_local")
+        label = f"scheduled for {when}" if delivery["status"] == "scheduled" else delivery["status"]
+        due = reminders.datetime.fromisoformat(delivery["send_at"]).astimezone(reminders.TZ).isoformat(timespec="minutes")[:16] \
+            if delivery.get("send_at") else reminders.now().isoformat(timespec="minutes")[:16]
         with db.tx() as c:
             c.execute("INSERT INTO reminders (circle_id, text, due, who, source, created_at) VALUES (?,?,?,?,?,?)",
-                      [config.CIRCLE_ID, f"WhatsApp to Ruth: \"{a['body']}\" ({delivery['status']})", db.now()[:16], "Ruth", f"action {a['id']}", db.now()])
+                      [config.CIRCLE_ID, f"WhatsApp to Ruth: \"{a['body']}\" ({label})", due, "Ruth", f"action {a['id']}", db.now()])
     with db.tx() as c:
         c.execute("UPDATE actions SET status='approved', checked_numbers=?, decided_by=?, decided_at=?, files=?, delivery=? WHERE id=?",
                   [int(bool(checked_numbers)), by, db.now(), db.j(files), db.j(delivery), action_id])
