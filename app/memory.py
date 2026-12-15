@@ -95,13 +95,17 @@ class CogneeMemory:
             return await self.cognee.recall(question, datasets=datasets, include_references=True)
 
         results = _run(go())
-        out = []
+        out, dropped = [], 0
         for r in results or []:
             data = r.model_dump() if hasattr(r, "model_dump") else (r if isinstance(r, dict) else {"text": str(r)})
             text = data.get("answer") or data.get("text") or data.get("content") or json.dumps(data, default=str)[:1500]
-            out.append({"text": str(text)[:1500], "dataset": data.get("dataset_name") or ",".join(datasets),
-                        "references": data.get("references") or data.get("context") or None})
-        _log("recall", ",".join(datasets), {"question": question, "results": len(out)})
+            evidence = (data.get("metadata") or {}).get("evidence") or []
+            if not evidence:  # Cognee answered from nothing ("the context doesn't mention..."): not a hit
+                dropped += 1
+                continue
+            out.append({"text": str(text)[:2500], "dataset": data.get("dataset_name") or ",".join(datasets),
+                        "references": [e.get("data_id") for e in evidence]})
+        _log("recall", ",".join(datasets), {"question": question, "results": len(out), "no_evidence": dropped})
         return out
 
     def forget(self, data_id: str, dataset: str) -> bool:
@@ -188,8 +192,14 @@ class LocalMemory:
         stop = {"the", "a", "an", "is", "to", "of", "and", "for", "what", "whats", "s", "at", "on", "in", "by", "it", "do", "does", "you", "why"}
         return {w for w in words if w not in stop}
 
+    # Lexical recall can't infer that "unresolved" means deadlines and pending decisions,
+    # which Cognee's graph completion does. A few expansions keep the offline mode usable.
+    EXPAND = {"unresolved": "appeal deadline decision prior auth runs out", "open": "appeal deadline decision",
+              "mom": "ruth", "today": "deadline runs out", "stuck": "prior auth denied appeal"}
+
     def recall(self, question: str, datasets: list[str]) -> list[dict[str, Any]]:
         q = self._tokens(question)
+        q |= self._tokens(" ".join(self.EXPAND.get(w, "") for w in q))
         data = self._load()
         scored = []
         for ds in datasets:

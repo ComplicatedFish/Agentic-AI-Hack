@@ -1,8 +1,11 @@
-"""The ask agent: Claude with three read-only tools (recall_memory, list_open_items, get_facts).
+"""The ask agent. Answers come from Cognee recall.
 
-There is no send tool. Every number in an answer must come from a tool result. When two facts
-disagree, the answer shows both and never picks one. Without Anthropic credentials the same tools
-feed a deterministic composer, so the app still answers from memory.
+Every question first goes to cognee.recall. If recall fails or finds nothing, CareLoop says so
+and does not answer. Otherwise Claude answers from the recalled passages, with two read-only
+tools: recall_memory (more Cognee recall) and list_open_items (dates from the rules engine).
+SQLite facts are not an answer source; they only feed the rules and the Why panel. Every phone
+number in an answer must appear in a recalled passage. There is no send tool. Without Anthropic
+credentials a deterministic composer works from the same recalled passages.
 """
 from __future__ import annotations
 
@@ -27,12 +30,20 @@ You help with medicine logistics only: refills, prior authorizations, appeals, f
 promises, deadlines and reminders. Never give clinical advice.
 
 Rules:
-- Use the tools. Every number, date, name and fax number in your answer must appear in a tool result.
-- Cite tool results with their ref numbers in square brackets, like [1] or [2][3]. Cite every fact.
-- If two facts disagree, say so, show both values with their sources, and never pick one.
-- Retired or superseded facts are history: leave them out of the answer (the Why panel shows them).
+- Answer from CareLoop's memory: the recalled passages below and recall_memory results. Every name,
+  phone or fax number and reference number in your answer must appear in a recalled passage.
 - Dates and deadlines come from list_open_items (a rules engine). Do not compute dates yourself.
-- Plain words, short sentences, no jargon. Answer in at most about 120 words. No headings.
+- Cite passages and items with their ref numbers in square brackets, like [1] or [2][3]. Cite every fact.
+- If passages disagree (for example two fax numbers for the same office), show both values with their
+  sources and do not pick one, unless a later call in memory says one of them is retired or wrong.
+- Passages that start "Fact fN:" are CareLoop's current fact cards; a replaced card is forgotten.
+  When fact cards give a fax number, use the cards. A number that appears only in an older raw note
+  and in no current card is history.
+- A number that memory says is retired, wrong or replaced, or that is history as above, must not
+  appear in your answer at all, not even to say it is old. The Why panel shows the history.
+- If memory doesn't cover something, say so. Don't fill gaps from general knowledge.
+- Plain words, short sentences, no jargon. Answer in at most about 120 words. No headings, no bold
+  or other markdown; plain lines, and "- " for a list.
 - You cannot send anything. If the user wants something sent, say you can draft it for approval."""
 
 BUILD_SYSTEM = """You are CareLoop. The user is asking how or why CareLoop was built the way it is.
@@ -43,7 +54,7 @@ TOOLS = [
     {
         "name": "recall_memory",
         "description": "Search CareLoop's memory (Cognee) of call notes, insurance letters, the pill label and fact cards. "
-                       "Returns passages with ref numbers to cite.",
+                       "Returns Cognee's answer per dataset with the evidence it used, each with a ref number to cite.",
         "input_schema": {
             "type": "object",
             "properties": {"query": {"type": "string", "description": "What to look for, in plain words."}},
@@ -56,21 +67,7 @@ TOOLS = [
         "description": "Open items computed by CareLoop's rules engine (deadlines, runout dates, conflicts, overdue promises), "
                        "with their rule inputs. Returns items with ref numbers to cite.",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "get_facts",
-        "description": "Structured facts (fax numbers and where the prior auth was sent), each with its source and date. "
-                       "Set include_history to also get retired facts.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "predicate": {"type": "string", "enum": ["fax_number", "pa_submitted_to_fax", "any"]},
-                "include_history": {"type": "boolean"},
-            },
-            "required": ["predicate", "include_history"],
-            "additionalProperties": False,
-        },
-    },
+    }
 ]
 
 
@@ -84,7 +81,8 @@ class Turn:
         self.recall_log: list[dict[str, Any]] = []
         self.item_ids: list[int] = []
         self.fact_ids: list[str] = []
-        self.texts: list[str] = []  # everything the tools returned, for the numeric post-check
+        self.texts: list[str] = []  # everything the tools returned
+        self.recalled: list[str] = []  # Cognee recall text only: the phone-number post-check uses this
 
     def add(self, src: dict[str, Any]) -> int:
         for s in self.sources:
@@ -96,19 +94,27 @@ class Turn:
 
     # -- tools --------------------------------------------------------------
     def recall_memory(self, query: str) -> list[dict[str, Any]]:
+        """cognee.recall over the circle's datasets. Raises if Cognee fails; the caller says so."""
         datasets = ["careloop_checkpoints"] if self.about == "build" else memory.CIRCLE_DATASETS
-        results = memory.recall(query, datasets)
+        try:
+            results = memory.recall(query, datasets)
+        except Exception as e:
+            self.recall_log.append({"query": query, "datasets": datasets, "results": 0, "backend": memory.get().name,
+                                    "error": str(e)[:300]})
+            raise
         self.recall_log.append({"query": query, "datasets": datasets, "results": len(results), "backend": memory.get().name})
         out = []
         for r in results[:6]:
             ds = r.get("dataset", "")
-            label = DATASET_LABELS.get(ds, "Memory")
-            first = r["text"].strip().splitlines()[0][:80] if r["text"].strip() else ""
-            n = self.add({"key": f"mem:{hash(r['text'])}", "kind": "memory", "label": label, "detail": first,
-                          "dataset": ds, "date": "Dec 15" if ds == "careloop_checkpoints" else _date_in(r["text"]),
-                          "excerpt": r["text"][:600]})
+            answer, evidence = _split_evidence(r["text"])
+            label, when = _evidence_source(evidence or [answer], ds)
+            n = self.add({"key": f"mem:{ds}:{hash(r['text'])}", "kind": "memory", "label": label,
+                          "detail": " ".join(answer.split())[:160], "dataset": ds,
+                          "date": when or ("Dec 15" if ds == "careloop_checkpoints" else _date_in(r["text"])),
+                          "excerpt": r["text"][:900]})
             self.texts.append(r["text"])
-            out.append({"ref": n, "dataset": ds, "text": r["text"][:900]})
+            self.recalled.append(r["text"])
+            out.append({"ref": n, "dataset": ds, "cognee_answer": answer[:900], "evidence": evidence[:6]})
         return out
 
     def list_open_items(self) -> list[dict[str, Any]]:
@@ -118,8 +124,11 @@ class Turn:
             ev_refs = []
             for ev in i["evidence"]:
                 f = facts.get(ev) if isinstance(ev, str) and re.fullmatch(r"f\d+", ev) else None
-                if f:
-                    ev_refs.append(self._fact_ref(f))
+                if f:  # cite the rule's input by its source; facts themselves are not an answer source
+                    self.fact_ids.append(f["id"])
+                    ev_refs.append(self.add({"key": f"src:{f['source_label']}", "kind": "rule", "label": f["source_label"],
+                                             "date": rules.fmt(rules.d(f["observed"])),
+                                             "detail": f"Rules engine: {i['title']}", "item_id": i["id"]}))
                 elif isinstance(ev, str):
                     label, when = source_label(ev)
                     ev_refs.append(self.add({"key": f"src:{label}", "kind": "rule", "label": label, "date": when,
@@ -132,38 +141,11 @@ class Turn:
             out.append(entry)
         return out
 
-    def _fact_ref(self, f: dict[str, Any]) -> int:
-        self.fact_ids.append(f["id"])
-        return self.add({"key": f"fact:{f['id']}", "kind": "fact", "label": f["source_label"], "detail": facts.describe(f),
-                         "date": rules.fmt(rules.d(f["observed"])), "fact_id": f["id"], "status": f["status"],
-                         "dataset": f["dataset"]})
-
-    def get_facts(self, predicate: str = "any", include_history: bool = False) -> list[dict[str, Any]]:
-        rows = facts.all_facts() if include_history else facts.current()
-        if predicate and predicate != "any":
-            rows = [f for f in rows if f["predicate"] == predicate]
-        out = []
-        for f in rows:
-            n = self._fact_ref(f)
-            entry = {"ref": n, "statement": facts.describe(f), "value": facts.pretty_phone(f["value"]),
-                     "source": f["source_label"], "observed": f["observed"], "status": f["status"],
-                     "origin": f["origin"]}
-            self.texts.append(json.dumps(entry))
-            out.append(entry)
-        conflicts = [c for c in facts.conflicts() if not predicate or predicate == "any" or c["predicate"] == predicate]
-        if conflicts:
-            out.append({"note": "CONFLICT: these facts disagree. Show both values and do not pick one.",
-                        "conflicts": [{"subject": c["subject"], "predicate": c["predicate"],
-                                       "values": [facts.pretty_phone(f["value"]) for f in c["facts"]]} for c in conflicts]})
-        return out
-
     def run_tool(self, name: str, args: dict[str, Any]) -> Any:
         if name == "recall_memory":
             return self.recall_memory(str(args.get("query") or self.question))
         if name == "list_open_items":
             return self.list_open_items()
-        if name == "get_facts":
-            return self.get_facts(str(args.get("predicate") or "any"), bool(args.get("include_history")))
         raise ValueError(f"unknown tool {name}")
 
 
@@ -192,11 +174,40 @@ def _date_in(text: str) -> str | None:
     return m.group(0) if m else None
 
 
+def _split_evidence(text: str) -> tuple[str, list[str]]:
+    """Cognee's recall text is its answer, then 'Evidence:' and the quoted chunks it used."""
+    answer, _, rest = text.partition("\nEvidence:")
+    quotes = re.findall(r'\): "(.*?)"\s*(?:\n- |$)', rest, re.S)
+    return answer.strip(), [" ".join(q.split()) for q in quotes]
+
+
+_SOURCE_IN_CARD = re.compile(r"Source: (.+?), observed (\d{4}-\d{2}-\d{2})")
+_SOURCE_FILE = {"call_log.md": "Call log", "insurance_letter.md": "Summit Blue denial letter",
+                "med_schedule.md": "Pill bottle label", "checkpoint_approval_gate.md": "CareLoop build decision"}
+
+
+def _evidence_source(evidence: list[str], dataset: str) -> tuple[str, str | None]:
+    """A readable source for a recall result: the fact card or file its top evidence came from."""
+    for q in evidence:
+        m = _SOURCE_IN_CARD.search(q)
+        if m:
+            return m.group(1), rules.fmt(rules.d(m.group(2)))
+        m = re.match(r"Source: (\S+)", q)
+        if m and m.group(1) in _SOURCE_FILE:
+            return _SOURCE_FILE[m.group(1)], None
+        m = re.match(r'Call log \d+ \((\d{4}-\d{2}-\d{2})\), ([^:]+):', q)
+        if m:
+            return f"Call with {m.group(2)}", rules.fmt(rules.d(m.group(1)))
+    return DATASET_LABELS.get(dataset, "Memory"), None
+
+
 # ---------------------------------------------------------------------------
-def _claude_answer(turn: Turn) -> str | None:
+def _claude_answer(turn: Turn, recalled: list[dict[str, Any]]) -> str | None:
     import anthropic
 
-    messages: list[dict[str, Any]] = [{"role": "user", "content": turn.question}]
+    first = (f"Question: {turn.question}\n\nCareLoop memory (cognee.recall) returned these passages:\n"
+             f"{json.dumps(recalled, indent=1)}")
+    messages: list[dict[str, Any]] = [{"role": "user", "content": first}]
     system = BUILD_SYSTEM if turn.about == "build" else SYSTEM
     tools = TOOLS[:1] if turn.about == "build" else TOOLS
     c = llm.client()
@@ -236,71 +247,70 @@ def _claude_answer(turn: Turn) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-def _offline_answer(turn: Turn) -> str:
-    """Deterministic composer over the same tools. Used without Anthropic credentials."""
+RETIRED = re.compile(r"(" + facts.PHONE_RE.pattern + r")[^.\n]{0,40}?\b(?:is|was|has been|now)\s+(?:retired|wrong|out of service|replaced)", re.I)
+
+
+def _offline_answer(turn: Turn, mem: list[dict[str, Any]]) -> str:
+    """Deterministic composer over the recalled passages (used without Anthropic credentials)."""
     q = turn.question.lower()
-    mem = turn.recall_memory(turn.question)
 
     if turn.about == "build":
-        mem += turn.recall_memory("Decision Why approval gate auto-send stale fax number approve")
-        if not mem:
-            return "I don't have the build decision in memory yet."
-        def para(prefix: str) -> dict | None:
-            return next((r for r in mem if r["text"].lstrip().startswith(prefix)), None)
-        parts = [p for p in (para("Decision:"), para("Why:")) if p]
-        if not parts:
-            return f"{mem[0]['text'][:500]} [{mem[0]['ref']}]"
-        return " ".join(f"{' '.join(p['text'].split())} [{p['ref']}]" for p in parts)
+        mem = mem + turn.recall_memory("Decision Why approval gate auto-send stale fax number approve")
+        parts = []
+        for prefix in ("Decision:", "Why:"):
+            for r in mem:
+                hit = next((e for e in [r["cognee_answer"], *r["evidence"]] if e.lstrip().startswith(prefix)), None)
+                if hit:
+                    parts.append(f"{' '.join(hit.split())} [{r['ref']}]")
+                    break
+        return " ".join(parts) or f"{mem[0]['cognee_answer'][:500]} [{mem[0]['ref']}]"
 
-    fact_rows = turn.get_facts("any", include_history=True)
-    fs = [f for f in fact_rows if "ref" in f]
-    current_fax = [f for f in fs if f["status"] == "current" and "fax number" in f["statement"] and "faxed to" not in f["statement"]]
-    conflict = any("conflicts" in f for f in fact_rows)
+    # Fax numbers: the numbers in recalled fax-number cards (forget removes superseded cards),
+    # or in any recalled passage when no card came back, minus those memory says are retired.
+    seen: dict[str, list[int]] = {}
+    retired: set[str] = set()
+    card = re.compile(r"Fact f\d+: Summit Blue appeals fax number")
+    has_cards = any(card.search("\n".join([r["cognee_answer"], *r["evidence"]])) for r in mem)
+    for r in mem:
+        blob = "\n".join([r["cognee_answer"], *r["evidence"]])
+        retired |= {facts.to_e164(m.group(1)) for m in RETIRED.finditer(blob)}
+        if has_cards:
+            blob = "\n".join(x for x in [r["cognee_answer"], *r["evidence"]] if card.search(x))
+        retired |= {facts.to_e164(m.group(1)) for m in RETIRED.finditer(blob)}
+        for m in facts.PHONE_RE.finditer(blob):
+            seen.setdefault(facts.to_e164(m.group(0)), [])
+            if r["ref"] not in seen[facts.to_e164(m.group(0))]:
+                seen[facts.to_e164(m.group(0))].append(r["ref"])
+    current = {v: refs for v, refs in seen.items() if v not in retired and v.startswith("+1800")}
 
     def fax_sentence() -> str:
-        if conflict:
-            a = next((f for f in current_fax if f["origin"] == "call_note"), None)
-            b = next((f for f in current_fax if f["origin"] != "call_note"), None)
-            sent = next((f for f in fs if "faxed to" in f["statement"] and f["status"] == "current"), None)
-            s = ""
-            if a and b:
-                s = (f"Two fax numbers disagree for Summit Blue appeals: {a['value']} ({a['source']}, {rules.fmt(rules.d(a['observed']))}) [{a['ref']}] "
-                     f"and {b['value']} ({b['source']}, {rules.fmt(rules.d(b['observed']))}) [{b['ref']}]. I'm not picking one.")
-            if sent:
-                s += f" The prior auth was faxed to {sent['value']} [{sent['ref']}]."
-            return s
-        vals = sorted({f["value"] for f in current_fax})
-        refs = "".join(f"[{f['ref']}]" for f in current_fax)
-        return f"The Summit Blue appeals fax is {', '.join(vals)} {refs}."  # retired numbers live in the Why panel
+        cite = lambda v: "".join(f"[{n}]" for n in current[v])  # noqa: E731
+        vals = list(current)
+        if not vals:
+            return "Memory has no current fax number for Summit Blue appeals."
+        if len(vals) == 1:
+            return f"The Summit Blue appeals fax is {facts.pretty_phone(vals[0])} {cite(vals[0])}."
+        listed = " and ".join(f"{facts.pretty_phone(v)} {cite(v)}" for v in vals)
+        return f"Memory has two different fax numbers for Summit Blue appeals: {listed}. They disagree, so I'm not picking one."
 
     if re.search(r"fax|number", q):
         return fax_sentence()
 
-    items = turn.list_open_items()
-    if re.search(r"promise|dana", q):
-        p = [i for i in items if i["kind"] == "promise_overdue"]
-        return " ".join(f"{i['title']} [{i['ref']}]" for i in p) or "No open promises are overdue."
-
-    if re.search(r"stuck|why|refill|prior auth|run out|runs out", q):
-        keep = [i for i in items if i["kind"] in ("refill_blocked_by_pa", "deadline_collision", "appeal_deadline")]
-        s = " ".join(f"{i['title']} [{i['ref']}]." for i in keep)
-        return (s + " " + fax_sentence()).strip()
-
-    # default: what's unresolved
-    if not items:
-        return "Nothing is open right now."
-    lines = [f"{len(items)} things are open:"]
-    for k, i in enumerate(items, 1):
-        lines.append(f"{k}) {i['severity'].capitalize()}: {i['title']} [{i['ref']}]")
-    if conflict:
-        lines.append(fax_sentence())
-    return "\n".join(lines)
+    summary = " ".join(f"{' '.join(r['cognee_answer'].split())[:400]} [{r['ref']}]" for r in mem[:3])
+    if re.search(r"unresolved|open|needs|today|stuck", q):
+        items = turn.list_open_items()
+        lines = [summary, "", f"{len(items)} things are open:"] if items else [summary]
+        lines += [f"{k}) {i['severity'].capitalize()}: {i['title']} [{i['ref']}]" for k, i in enumerate(items, 1)]
+        if len(current) > 1:
+            lines.append(fax_sentence())
+        return "\n".join(lines)
+    return summary
 
 
 # ---------------------------------------------------------------------------
 def _postcheck(text: str, turn: Turn) -> str:
-    """Any phone number in the answer that no tool returned gets marked [unverified]."""
-    seen = " ".join(turn.texts)
+    """Any phone number in the answer that Cognee recall didn't return gets marked [unverified]."""
+    seen = " ".join(turn.recalled)
     seen_digits = re.sub(r"\D", "", seen)
 
     def mark(m: re.Match) -> str:
@@ -344,6 +354,35 @@ def _renumber(text: str, turn: Turn) -> tuple[str, list[dict[str, Any]]]:
 BUILD_Q = re.compile(r"\b(why (do|does) (you|careloop)|how (were|was) (you|careloop) built|approval gate|require approval|need approval)\b", re.I)
 
 
+MEMORY_DOWN = ("I can't reach CareLoop's memory right now (Cognee recall failed), so I won't guess. "
+               "Try again in a minute.")
+MEMORY_EMPTY = ("CareLoop's memory has nothing on that yet, so I can't answer it. "
+                "Log the call or add the letter and I'll remember it.")
+
+
+def _answer_from_memory(turn: Turn) -> tuple[str, list[dict[str, Any]], str]:
+    """Recall first. No recall, no answer."""
+    try:
+        recalled = turn.recall_memory(turn.question)
+    except Exception as e:
+        log.warning("recall failed: %s", e)
+        return MEMORY_DOWN, [], "memory-unavailable"
+    if not recalled:
+        return MEMORY_EMPTY, [], "memory-empty"
+    text = None
+    if llm.available():
+        try:
+            text = _claude_answer(turn, recalled)
+        except Exception as e:  # a later recall_memory call can fail too
+            log.warning("ask agent failed: %s", e)
+    engine = config.ASK_MODEL if text else "offline-composer"
+    if not text:
+        text = _offline_answer(turn, recalled)
+    text = _postcheck(text, turn)
+    text, srcs = _renumber(text, turn)
+    return text, srcs, engine
+
+
 def ask(question: str, about: str | None = None) -> dict[str, Any]:
     question = question.strip()[:1000]
     if about is None and BUILD_Q.search(question):
@@ -353,12 +392,7 @@ def ask(question: str, about: str | None = None) -> dict[str, Any]:
         text, srcs, turn, engine = scope.SCOPE_REPLY, [], Turn(question, about), f"scope:{how}"
     else:
         turn = Turn(question, about)
-        text = _claude_answer(turn) if llm.available() else None
-        engine = config.ASK_MODEL if text else "offline-composer"
-        if not text:
-            text = _offline_answer(turn)
-        text = _postcheck(text, turn)
-        text, srcs = _renumber(text, turn)
+        text, srcs, engine = _answer_from_memory(turn)
     with db.tx() as c:
         cur = c.execute(
             "INSERT INTO answers (circle_id, question, about, text, sources, items, facts, recall_log, engine, created_at)"
@@ -402,5 +436,7 @@ def why(answer_id: int) -> dict[str, Any]:
         "rule_inputs": [{"title": i["title"], "kind": i["kind"], "inputs": i["rule_inputs"]} for i in items],
         "recall": db.unj(a["recall_log"], []),
         "engine": a["engine"],
-        "graph_url": "/api/memory/graph",
+        "graph_url": "/api/memory/graph?dataset=" + next(
+            (src["dataset"] for src in db.unj(a["sources"], []) if src.get("kind") == "memory" and src.get("dataset")),
+            "careloop_calls"),
     }
