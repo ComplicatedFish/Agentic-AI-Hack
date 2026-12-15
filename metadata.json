@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9XXF8VCBRDPJTCAKY4JCFPM",
+  "strategy": "manual-commit",
+  "branch": "feat/voice-whatsapp-reminders",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "app/actions.py",
+    "app/config.py",
+    "app/db.py",
+    "app/main.py",
+    "app/reminders.py",
+    "app/whatsapp.py",
+    "tests/test_gate.py",
+    "tests/test_reminders.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 21618,
+    "cache_read_tokens": 2446206,
+    "output_tokens": 14592,
+    "api_call_count": 12
+  },
+  "redaction": {
+    "replacements": 36,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 0,
+      "entropy": 23,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

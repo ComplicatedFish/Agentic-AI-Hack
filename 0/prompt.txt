@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bjod8l8rw</task-id>
+<tool-use-id>toolu_01ScRRQvHPBKrw48oEymdvY8</tool-use-id>
+<output-file>/tmp/claude-1000/-home-azureuser-hackathon/16bc3b56-96b8-4302-bb91-6f4c2ba5ba43/tasks/bjod8l8rw.output</output-file>
+<status>completed</status>
+<summary>Background command "Create the voice venv and install Pipecat" completed (exit code 0)</summary>
+</task-notification>
