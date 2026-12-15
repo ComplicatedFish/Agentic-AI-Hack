@@ -1,0 +1,19 @@
+{
+  "tool_use_id": "toolu_01H8uG5eXUVs6E7jXymUQDq7",
+  "agent_id": "a9127dd506fef363b",
+  "subagent_type": "web-fetch",
+  "task_description": "Read current Pipecat 1.x docs",
+  "files": [
+    "app/main.py",
+    "app/memory.py"
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 167505,
+    "cache_read_tokens": 536332,
+    "output_tokens": 27919,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-15T22:29:07.744128854Z",
+  "completed_at": "2026-12-15T22:29:07.744390475Z"
+}
