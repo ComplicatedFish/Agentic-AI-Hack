@@ -145,8 +145,10 @@ def get_why(answer_id: int):
 
 
 @app.get("/api/memory/graph", response_class=HTMLResponse)
-def memory_graph():
-    return HTMLResponse(memory.graph_html(), headers={"Content-Security-Policy": "frame-ancestors 'self'"})
+def memory_graph(dataset: str = "careloop_calls"):
+    if dataset not in memory.DATASETS:
+        raise HTTPException(404, "No such dataset")
+    return HTMLResponse(memory.graph_html(dataset), headers={"Content-Security-Policy": "frame-ancestors 'self'"})
 
 
 @app.post("/api/memory/improve")

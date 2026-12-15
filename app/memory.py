@@ -123,11 +123,13 @@ class CogneeMemory:
         _log("improve", dataset, {"result": str(result)[:500]})
         return {"dataset": dataset, "result": str(result)[:500]}
 
-    def graph_html(self) -> str:
-        path = str(config.OUT_DIR / "graph.html")
+    def graph_html(self, dataset: str) -> str:
+        # Backend access control is on, so each dataset has its own graph and
+        # visualize_graph needs a dataset name (dataset=None is a 422).
+        path = config.OUT_DIR / f"graph_{dataset}.html"
         config.OUT_DIR.mkdir(exist_ok=True)
-        _run(self.cognee.visualize_graph(path, dataset=None))
-        return open(path, encoding="utf-8").read()
+        _run(self.cognee.visualize_graph(str(path), dataset=dataset))
+        return path.read_text(encoding="utf-8")
 
     def stats(self) -> dict[str, Any]:
         async def go():
@@ -216,7 +218,7 @@ class LocalMemory:
         _log("improve", dataset, {"note": "local backend: nothing to re-index"})
         return {"dataset": dataset, "result": "local backend: cards already current"}
 
-    def graph_html(self) -> str:
+    def graph_html(self, dataset: str) -> str:
         return render_fact_graph()
 
     def stats(self) -> dict[str, Any]:
@@ -329,12 +331,16 @@ def improve(datasets: list[str] | None = None) -> list[dict[str, Any]]:
     return [get().improve(ds) for ds in (datasets or CIRCLE_DATASETS)]
 
 
-def graph_html() -> str:
+def graph_html(dataset: str = "careloop_calls") -> str:
+    if dataset not in DATASETS:
+        raise ValueError(f"Unknown dataset {dataset!r}")
     try:
-        return get().graph_html()
-    except Exception as e:  # never break the Why panel over the graph
-        _log("graph_failed", None, {"error": str(e)})
-        return render_fact_graph()
+        return get().graph_html(dataset)
+    except Exception as e:  # say so in the panel; don't pass off a different graph as Cognee's
+        _log("graph_failed", dataset, {"error": str(e)})
+        return ("<!doctype html><meta charset=utf-8><body style=\"font:15px system-ui;padding:24px;color:#3f3f46\">"
+                f"<p>Cognee couldn't draw the graph for <b>{html.escape(dataset)}</b>.</p>"
+                f"<p style=\"color:#71717a\">{html.escape(str(e))[:300]}</p></body>")
 
 
 SOURCE_FILES = {
