@@ -854,6 +854,7 @@ def _replaces(kind: str, op: dict, before: dict | None) -> list[str]:
     return out
 
 
+NEW_PERSON = re.compile(r"\b(new|another|second|other|add(?:ing)? an?)\s+(patient|person)\b", re.I)
 RENAME = re.compile(r"\b(name is (actually|really)|real name|rename|wrong name|misspel|spelled)", re.I)
 
 
@@ -880,14 +881,17 @@ def other_person(ops: list[dict[str, Any]]) -> str | None:
 
 def propose(text: str, source: str = "chat") -> dict[str, Any]:
     ops, extractor = extract(text)
+    ops = [o for o in ops if set(o) - {"op", "id"}]  # a change with nothing in it is not a change
     other = None if RENAME.search(text) else other_person(ops)
+    if not other and profile()["patient"] and NEW_PERSON.search(text) and not RENAME.search(text):
+        other = "someone new"  # "add a new patient ..." even when Claude left the name out
     if other:  # never swap the person cared for: nothing is proposed, and the chat explains why
         cur = profile()["patient"]
         return {"id": None, "text": text, "changes": [], "extractor": extractor, "status": "blocked",
-                "notice": f"CareLoop follows one person at a time, and right now that's {cur}. Saving this would "
-                          f"put {other} in {cur}'s place and file {other}'s details under {cur}'s record, "
-                          f"so I haven't changed anything. To follow {other} instead, use Reset, then Start blank. "
-                          f"If {cur}'s name was just wrong, say \"{cur}'s name is actually {other}\"."}
+                "notice": f"I can't add another person yet: CareLoop follows one person at a time, and right now "
+                          f"that's {cur}. Saving this would file {other}'s details under {cur}'s record, so I haven't "
+                          f"changed anything. To follow {other} instead, use Reset, then Start blank."
+                          + (f" If {cur}'s name was just wrong, say \"{cur}'s name is actually {other}\"." if other != "someone new" else "")}
     with db.tx() as c:
         cur = c.execute("INSERT INTO proposals (circle_id, text, ops, extractor, status, created_at) VALUES (?,?,?,?, 'pending', ?)",
                         [config.CIRCLE_ID, text.strip()[:2000], db.j(ops), extractor, db.now()])

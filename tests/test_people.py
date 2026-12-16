@@ -151,5 +151,9 @@ def test_a_different_person_never_replaces_the_one_cared_for(monkeypatch):
     assert people.propose("John's name is actually Arnav Nepal")["changes"]  # said outright: allowed
     monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person", "name": "Arnav Nepal"}], "test"))
     assert people.propose("add a new patient arnav nepal")["notice"]  # the name in the name field counts too
+    monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person"}], "test"))
+    p = people.propose("add a new patient Ramesh Reddy, age 45, diabetes")  # Claude left the name out
+    assert p["notice"] and p["changes"] == []
+    assert people.propose("John got a flu shot")["changes"] == []  # an empty change is dropped, never "saved"
     people.flush()
     seeder.seed(with_memory=False)  # leave the sample data for the tests after this one
