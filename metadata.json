@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y37ZT5S0P54B84GAJ84GXH",
+  "strategy": "manual-commit",
+  "branch": "feat/next-features",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "web/src/App.tsx",
+    "web/src/People.tsx",
+    "web/src/api.ts",
+    "web/src/styles.css"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 52,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 20,
+      "credentialed_uri": 0,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
