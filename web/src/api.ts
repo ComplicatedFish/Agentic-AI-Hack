@@ -37,7 +37,7 @@ export interface Member {
 
 export interface Home {
   today: string;
-  circle: { patient?: string; preferred_name?: string };
+  circle: { patient?: string; preferred_name?: string; owner?: string; owner_relation?: string; insurer?: string; kind?: string | null };
   members: Member[];
   needs_you: OpenItem[];
   other_items: OpenItem[];
@@ -130,6 +130,7 @@ export interface Call {
   text: string;
   status: string;
   card: CardFact[];
+  updates: ProposedChange[];
   extracted: { extractor?: string; rep?: string | null; ref?: string | null };
 }
 
@@ -153,6 +154,90 @@ export interface Message {
   body: string;
   status: string;
   created_at: string;
+}
+
+// ---------------------------------------------------------------- people and your own data
+
+export type Op = { op: string; [k: string]: unknown };
+
+export interface ProposedChange extends Op {
+  statement: string;
+  replaces: string[];
+}
+
+export interface Proposal {
+  id: number;
+  text: string;
+  changes: ProposedChange[];
+  extractor: string;
+  status: string;
+}
+
+export interface ChangeResult {
+  changes: { kind: string; text: string; change_id?: number }[];
+  errors: { index: number; error: string }[];
+}
+
+export interface MemoryStep {
+  entity: string;
+  op: 'forget' | 'remember' | 'unchanged';
+  dataset?: string;
+  data_id?: string;
+  text?: string;
+  status: string;
+}
+
+export interface ChangeRow {
+  id: number;
+  source: string;
+  source_label: string;
+  op: string;
+  entity: string;
+  summary: string;
+  memory: MemoryStep[];
+  memory_status: 'pending' | 'running' | 'done' | 'failed' | 'none';
+  memory_error: string | null;
+  created_at: string;
+}
+
+export interface Med {
+  id: string;
+  name: string;
+  last_fill: string | null;
+  days_supply: number | null;
+  refills: number | null;
+  pharmacy: string | null;
+  status: string;
+  runout: string | null;
+  days_left: number | null;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  role: string | null;
+  phone: string | null;
+  fax: string | null;
+  history: { predicate: string; value: string; source: string; date: string; status: string }[];
+}
+
+export interface People {
+  today: string;
+  person: { patient: string; preferred_name: string; dob: string; conditions: string; owner: string; owner_relation: string; insurer: string; first: string; kind: string };
+  members: { id: string; name: string; relation: string | null; role: string | null; phone: string | null }[];
+  contacts: Contact[];
+  medications: Med[];
+  prior_auths: { id: string; med_id: string; med_name: string; required: number; status: string }[];
+  appeals: { id: string; med_id: string; med_name: string; deadline: string; status: string; filed_at: string | null }[];
+  promises: { id: string; made_by: string; what: string; due: string; ref: string | null; status: string; source: string }[];
+  notes: { id: number; title: string; text: string; source: string; created_at: string }[];
+  open_items: { id: number; title: string; severity: Severity; due: string | null }[];
+  changes: ChangeRow[];
+  memory: {
+    backend: string;
+    pending: number;
+    cards: { entity: string; dataset: string; data_id: string | null; text: string; updated_at: string }[];
+  };
 }
 
 export class ApiError extends Error {
@@ -198,5 +283,11 @@ export const api = {
   scheduled: () => call<Scheduled[]>('GET', '/api/scheduled'),
   sendScheduledNow: (id: number) => call<{ id: number; status: string; error: string | null }>('POST', `/api/scheduled/${id}/send-now`),
   cancelScheduled: (id: number) => call<{ ok: boolean }>('POST', `/api/scheduled/${id}/cancel`),
+  people: () => call<People>('GET', '/api/people'),
+  change: (ops: Op[], source: 'form' | 'onboarding' = 'form') => call<ChangeResult>('POST', '/api/people/changes', { ops, source }),
+  propose: (text: string) => call<Proposal>('POST', '/api/updates/propose', { text }),
+  confirmUpdate: (id: number) => call<ChangeResult>('POST', `/api/updates/${id}/confirm`, {}),
+  discardUpdate: (id: number) => call<{ ok: boolean }>('POST', `/api/updates/${id}/discard`),
+  reset: (mode: 'blank' | 'sample') => call<People>('POST', '/api/reset', { mode }),
   messages: () => call<{ configured: boolean; thread: Message[] }>('GET', '/api/messages'),
 };

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import PeoplePage from './People';
 import { VoiceButton } from './Voice';
-import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Reminder, Scheduled, Source, Why, api } from './api';
+import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Proposal, Reminder, Scheduled, Source, Why, api } from './api';
 
-type Tab = 'chat' | 'approvals' | 'reminders';
+type Tab = 'chat' | 'people' | 'approvals' | 'reminders';
 
 type Block =
   | { kind: 'answer'; answer: Answer }
@@ -10,6 +11,7 @@ type Block =
   | { kind: 'item'; id: number }
   | { kind: 'draft'; id: number }
   | { kind: 'call'; call: Call }
+  | { kind: 'update'; proposal: Proposal }
   | { kind: 'changes'; changes: Change[] }
   | { kind: 'chips'; options: string[] }
   | { kind: 'error'; text: string };
@@ -50,12 +52,33 @@ const fmtDate = (iso: string) => {
 // Where a message goes: structured flows for clear intents, the ask agent for everything else.
 type Intent =
   | { kind: 'home' }
+  | { kind: 'update' }
   | { kind: 'call'; contact: string; text: string }
   | { kind: 'draft'; what: 'refax_request' | 'patient_reminder'; request?: string }
   | { kind: 'ask'; about?: 'build' };
 
-function route(text: string): Intent {
+// Names that mean the person cared for: "Mom", "Ruth", or whatever the profile says.
+export interface Names {
+  first: string; // "Ruth"
+  owner: string; // "Maya"
+  words: string[]; // lowercase words that mean the person
+}
+
+export function namesFrom(home: Home | null): Names {
+  const c = home?.circle ?? {};
+  const first = (c.patient || '').split(' ')[0] || c.preferred_name || '';
+  const words = ['mom', 'dad', 'mum', 'grandma', 'grandpa', first, c.preferred_name || '']
+    .map((w) => w.toLowerCase().trim())
+    .filter(Boolean);
+  return { first: first || 'them', owner: (c.owner || '').split(' ')[0], words: [...new Set(words)] };
+}
+
+const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const QUESTION = /^(what|when|where|who|why|how|is|are|does|do|did|can|could|should|will|would|has|have|which|tell me|show me|list|any|hi|hello|hey|thanks|thank you)\b/;
+
+function route(text: string, names: Names): Intent {
   const t = text.toLowerCase().trim();
+  const them = names.words.map(esc).join('|') || 'mom';
   if (/^(what needs me( today)?|today|home|open items)\??$/.test(t)) return { kind: 'home' };
   const phone = /\d{3}[-. ]?\d{4}/.test(t);
   if (/^(log( a)? call|i (just )?(called|spoke)|called |spoke )/.test(t) || (phone && /(confirmed|said|told me|re-?faxed)/.test(t))) {
@@ -67,17 +90,20 @@ function route(text: string): Intent {
           ? 'Summit Blue'
           : /pharm/.test(t)
             ? 'Northbrook Pharmacy'
-            : 'Call';
+            : (text.match(/(?:called|spoke (?:to|with)|talked to)\s+([^,.:;]+)/i)?.[1]?.trim().slice(0, 60) ?? 'Call');
     return { kind: 'call', contact, text: text.replace(/^log( a)? call:?\s*/i, '') };
   }
-  if (/(remind|nudge|message|whatsapp|text).*(ruth|mom)|(ruth|mom).*(remind|whatsapp)/.test(t)) {
+  if (new RegExp(`(remind|nudge|message|whatsapp|text).*\\b(${them})\\b|\\b(${them})\\b.*(remind|whatsapp)`).test(t)) {
     // "Remind Ruth" alone sends the standard nudge; with a time or a task it becomes a scheduled reminder.
-    const rest = t.replace(/^(remind|nudge|message|whatsapp|text)\s+(ruth|mom)/, '');
+    const rest = t.replace(new RegExp(`^(remind|nudge|message|whatsapp|text)\\s+(${them})`), '');
     const specific = /\b(to|at|in|tonight|tomorrow|morning|evening|am|pm)\b/.test(rest);
     return { kind: 'draft', what: 'patient_reminder', request: specific ? text.trim() : undefined };
   }
   if (/(draft|write|prepare).*(re-?fax|fax|request|letter)|^re-?fax/.test(t)) return { kind: 'draft', what: 'refax_request' };
   if (/why do you (require|need) approval|how (were|was) (you|careloop) built/.test(t)) return { kind: 'ask', about: 'build' };
+  // A statement ("Her metoprolol was refilled today, 90 days") may change the record: propose it.
+  // Questions, greetings and very short messages go to the ask agent.
+  if (!t.endsWith('?') && !QUESTION.test(t) && t.split(/\s+/).length >= 3) return { kind: 'update' };
   return { kind: 'ask' };
 }
 
@@ -130,8 +156,8 @@ export default function App() {
     if (what === 'patient_reminder')
       bot(
         a.send_at
-          ? `Here's the WhatsApp message for Ruth, set for ${a.send_at_local}. It's scheduled only when you approve it.`
-          : "Here's exactly what Ruth would get. It goes out only when you approve it.",
+          ? `Here's the WhatsApp message for ${namesFrom(home).first}, set for ${a.send_at_local}. It's scheduled only when you approve it.`
+          : `Here's exactly what ${namesFrom(home).first} would get. It goes out only when you approve it.`,
         [{ kind: 'draft', id: a.id }],
       );
     else
@@ -149,7 +175,7 @@ export default function App() {
     push({ role: 'user', text: text.trim() });
     setThinking(true);
     try {
-      const intent = route(text);
+      const intent = route(text, namesFrom(home));
       if (intent.kind === 'home') {
         await refresh();
         bot(undefined, [{ kind: 'home' }, { kind: 'chips', options: ["What's unresolved for Mom?", 'Draft the re-fax request', 'Log a call'] }]);
@@ -160,7 +186,16 @@ export default function App() {
           ]);
         } else {
           const call = await api.logCall(intent.contact, intent.text);
-          bot(call.card.length ? "Here's what this call changes. Check it before I save it." : 'Save this call to the record?', [{ kind: 'call', call }]);
+          bot(call.card.length || call.updates?.length ? "Here's what this call changes. Check it before I save it." : 'Save this call to the record?', [{ kind: 'call', call }]);
+        }
+      } else if (intent.kind === 'update') {
+        const proposal = await api.propose(text);
+        if (proposal.changes.length) {
+          bot("Here's what I'd change in the record. Check it before I save it.", [{ kind: 'update', proposal }]);
+        } else {
+          await api.discardUpdate(proposal.id).catch(() => undefined);
+          const answer = await api.ask(text);
+          bot(undefined, [{ kind: 'answer', answer }]);
         }
       } else if (intent.kind === 'draft') {
         await draft(intent.what, undefined, intent.request);
@@ -176,8 +211,45 @@ export default function App() {
   };
 
   const pending = actions.filter((a) => a.status === 'pending').length;
+  const names = namesFrom(home);
+  const sample = (home?.circle.kind ?? 'sample') === 'sample' && !!home?.circle.patient;
 
-  if (!ui.onboarded) return <Onboarding onDone={() => setUi((u) => ({ ...u, onboarded: true }))} />;
+  const resetting = useRef(false);
+  const reset = async (mode: 'blank' | 'sample') => {
+    setMenu(false);
+    if (resetting.current) return; // a reset is already running
+    const ok = window.confirm(
+      mode === 'blank'
+        ? 'Start blank? This deletes everything in CareLoop (people, medicines, calls, drafts, reminders) and empties its memory.'
+        : 'Load the sample data (Ruth Alvarez)? This replaces everything in CareLoop and its memory. It takes a minute with Cognee.',
+    );
+    if (!ok) return;
+    setToast(mode === 'blank' ? 'Clearing everything' : 'Loading the sample data. This takes a minute.');
+    resetting.current = true;
+    try {
+      await api.reset(mode);
+      setUi((u) => ({ ...u, msgs: [], onboarded: mode === 'sample' }));
+      setTab(mode === 'blank' ? 'people' : 'chat');
+      await refresh();
+      setToast(mode === 'blank' ? 'Started blank. Add who you care for.' : 'Sample data loaded.');
+    } catch (e) {
+      setToast(e instanceof ApiError ? e.message : 'Reset failed.');
+    } finally {
+      resetting.current = false;
+    }
+  };
+
+  if (!ui.onboarded)
+    return (
+      <Onboarding
+        home={home}
+        onDone={async (own) => {
+          setUi((u) => ({ ...u, onboarded: true }));
+          await refresh();
+          if (own) setTab('people');
+        }}
+      />
+    );
   if (ui.view === 'ruth') return <Ruth home={home} onBack={() => setUi((u) => ({ ...u, view: 'maya' }))} />;
 
   return (
@@ -187,12 +259,13 @@ export default function App() {
         <div className="brand">
           <span className="orb" aria-hidden="true" />
           <span className="word">CareLoop</span>
-          <span className="pill-sample">Sample data</span>
+          {sample && <span className="pill-sample">Sample data</span>}
         </div>
         <nav className="seg" aria-label="Sections">
           {(
             [
               ['chat', 'Chat', 0],
+              ['people', 'People', 0],
               ['approvals', 'Approvals', pending],
               ['reminders', 'Reminders', 0],
             ] as [Tab, string, number][]
@@ -209,7 +282,7 @@ export default function App() {
         </nav>
         <div className="bar-right">
           <button className="ghost" onClick={() => setUi((u) => ({ ...u, view: 'ruth' }))}>
-            Ruth's view
+            {names.first === 'them' ? 'Their view' : `${names.first}'s view`}
           </button>
           <div className="menu-wrap">
             <button className="icon" aria-label="More" aria-expanded={menu} onClick={() => setMenu(!menu)}>
@@ -226,6 +299,12 @@ export default function App() {
                 </button>
                 <button role="menuitem" onClick={() => { setMenu(false); refresh(); setToast('Refreshed from the server.'); }}>
                   Refresh
+                </button>
+                <button role="menuitem" onClick={() => reset('blank')}>
+                  Start blank (your own data)
+                </button>
+                <button role="menuitem" onClick={() => reset('sample')}>
+                  Load sample data
                 </button>
               </div>
             )}
@@ -263,8 +342,9 @@ export default function App() {
             }
           />
         )}
+        {tab === 'people' && <PeoplePage onChanged={() => void refresh()} toast={setToast} />}
         {tab === 'approvals' && <Approvals actions={actions} refresh={refresh} send={send} />}
-        {tab === 'reminders' && <Reminders send={send} />}
+        {tab === 'reminders' && <Reminders send={send} names={names} />}
       </main>
       {why !== null && <WhySheet id={why} onClose={() => setWhy(null)} />}
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -301,7 +381,18 @@ function Chat(p: ChatProps) {
   }, [p.msgs.length, p.thinking]);
   const empty = p.msgs.length === 0;
   const urgent = p.home?.needs_you.filter((i) => i.severity === 'urgent').length ?? 0;
-  const name = p.home?.circle.patient?.split(' ')[0] ?? 'Ruth';
+  const n = namesFrom(p.home);
+  const name = n.first;
+  const own = p.home?.circle.kind === 'own';
+  const call = (p.home?.circle.preferred_name || name).trim();
+  const suggest = own
+    ? [
+        { t: `What's coming up for ${call}?`, d: 'Refills, deadlines and promises, with sources' },
+        { t: `${call}'s metoprolol was refilled today, 90 days`, d: 'Tell CareLoop something; you confirm the change', label: 'Update the record' },
+        { t: `I called the pharmacy, they said the refill will be ready Friday`, d: 'Log a call', label: 'Log a call' },
+        { t: `Remind ${call} at 7pm to take the evening pills`, d: 'A WhatsApp reminder, sent at that time' },
+      ]
+    : SUGGEST;
   const hour = new Date().getHours();
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
@@ -310,12 +401,19 @@ function Chat(p: ChatProps) {
       {empty ? (
         <div className="hello">
           <div className="glow" aria-hidden="true" />
-          <h1>{greet}, Maya</h1>
+          <h1>
+            {greet}
+            {n.owner ? `, ${n.owner}` : ''}
+          </h1>
           <p className="sub">
-            {p.home ? (urgent > 0 ? `${urgent} urgent things for ${name} today.` : `Nothing urgent for ${name} today.`) : 'Loading.'} Ask about her medicines, calls and letters.
+            {!p.home
+              ? 'Loading.'
+              : own && !p.home.circle.patient
+                ? 'Start on the People tab: who you care for, their medicines and contacts. Or just tell me here.'
+                : `${urgent > 0 ? `${urgent} urgent things for ${name} today.` : `Nothing urgent for ${name} today.`} Ask about medicines, calls and letters, or tell me what changed.`}
           </p>
           <div className="suggest">
-            {SUGGEST.map((x) => (
+            {suggest.map((x) => (
               <button key={x.t} onClick={() => p.send(x.t)}>
                 <span className="st">{x.label ?? x.t}</span>
                 <span className="sd">{x.d}</span>
@@ -395,7 +493,6 @@ function Composer({ send, disabled, voice }: { send: (t: string) => void; disabl
         </button>
       </form>
       {voice}
-      <p className="fine">Logistics only, never medical advice. Nothing is sent without your approval.</p>
     </div>
   );
 }
@@ -534,6 +631,8 @@ function BlockView({ b, ...p }: { b: Block } & ChatProps) {
     }
     case 'call':
       return <CallCard call={b.call} {...p} />;
+    case 'update':
+      return <UpdateCard proposal={b.proposal} {...p} />;
     case 'changes':
       return <Changes changes={b.changes} />;
   }
@@ -590,6 +689,56 @@ function ItemCard({ id, draft, refresh, send }: { id: number } & ChatProps) {
   );
 }
 
+function UpdateCard({ proposal, refresh, bot }: { proposal: Proposal } & ChatProps) {
+  const [state, setState] = useState<'ready' | 'saving' | 'done' | 'discarded'>(proposal.status === 'pending' ? 'ready' : 'done');
+  const save = async () => {
+    setState('saving');
+    try {
+      const res = await api.confirmUpdate(proposal.id);
+      setState('done');
+      await refresh();
+      const changes = [...res.changes, ...res.errors.map((e) => ({ kind: 'note', text: e.error }))];
+      bot(undefined, [{ kind: 'changes', changes }]);
+    } catch (e) {
+      setState('ready');
+      bot(undefined, [{ kind: 'error', text: e instanceof ApiError ? e.message : 'Saving failed.' }]);
+    }
+  };
+  return (
+    <div className="card">
+      <ul className="changes">
+        {proposal.changes.map((c, i) => (
+          <li key={i}>
+            <span className={`tag ${c.op.startsWith('add') ? 'added' : 'updated'}`}>{c.op.replace(/_/g, ' ')}</span> {c.statement}
+            {c.replaces.length > 0 && <span className="muted small block">{c.replaces.join(' · ')}</span>}
+          </li>
+        ))}
+      </ul>
+      <div className="row">
+        {state === 'ready' && (
+          <>
+            <button className="primary" onClick={save}>
+              Looks right, save
+            </button>
+            <button
+              className="ghost"
+              onClick={async () => {
+                await api.discardUpdate(proposal.id).catch(() => undefined);
+                setState('discarded');
+              }}
+            >
+              Don't save
+            </button>
+          </>
+        )}
+        {state === 'saving' && <span className="shimmer">Saving</span>}
+        {state === 'done' && <span className="ok">Saved. Memory is updating; see the People tab.</span>}
+        {state === 'discarded' && <span className="muted">Not saved.</span>}
+      </div>
+    </div>
+  );
+}
+
 function Changes({ changes }: { changes: Change[] }) {
   return (
     <div className="card">
@@ -628,6 +777,16 @@ function CallCard({ call, refresh, bot }: { call: Call } & ChatProps) {
     <div className="card">
       <p className="muted small">{call.contact} · today</p>
       <p>"{call.text}"</p>
+      {call.updates?.length > 0 && (
+        <ul className="changes">
+          {call.updates.map((c, i) => (
+            <li key={i}>
+              <span className="tag updated">{c.op.replace(/_/g, ' ')}</span> {c.statement}
+              {c.replaces.length > 0 && <span className="muted small block">{c.replaces.join(' · ')}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       {call.card.length > 0 && (
         <table className="ct">
           <caption className="sr">Facts from this call</caption>
@@ -744,7 +903,7 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
                 {a.kind === 'patient_reminder'
                   ? a.send_at
                     ? `Schedule it for ${a.send_at_local}?`
-                    : 'Send it to Ruth now?'
+                    : `Send it to ${a.recipient.replace(' (WhatsApp)', '')} now?`
                   : 'Approve and prepare the fax?'}
               </span>
               <button className="primary" onClick={approve} disabled={busy}>
@@ -777,7 +936,11 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
         </p>
       )}
       {a.status === 'approved' && a.delivery?.channel === 'whatsapp' && (
-        <p className="small ok">{a.delivery.status === 'sent' ? 'Sent to Ruth on WhatsApp.' : 'WhatsApp is not connected here, so this is the exact preview Ruth would get.'}</p>
+        <p className="small ok">
+          {a.delivery.status === 'sent'
+            ? `Sent to ${a.recipient.replace(' (WhatsApp)', '')} on WhatsApp.`
+            : `WhatsApp is not connected here, so this is the exact preview ${a.recipient.replace(' (WhatsApp)', '')} would get.`}
+        </p>
       )}
       {a.status === 'rejected' && a.reject_reason && <p className="muted small">{a.reject_reason}</p>}
     </article>
@@ -900,7 +1063,7 @@ function Approvals({ actions, refresh, send }: { actions: Action[]; refresh: () 
           <p>Nothing waiting.</p>
           <div className="chips center">
             <button onClick={() => send('Draft the re-fax request')}>Draft the re-fax request</button>
-            <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
+            <button onClick={() => send('Remind Mom')}>Send a reminder</button>
           </div>
         </div>
       )}
@@ -919,7 +1082,8 @@ function Approvals({ actions, refresh, send }: { actions: Action[]; refresh: () 
   );
 }
 
-function Reminders({ send }: { send: (t: string) => void }) {
+function Reminders({ send, names }: { send: (t: string) => void; names: Names }) {
+  const who = names.first === 'them' ? 'them' : names.first;
   const [rs, setRs] = useState<Reminder[]>([]);
   const [msgs, setMsgs] = useState<{ configured: boolean; thread: Message[] } | null>(null);
   const [sched, setSched] = useState<Scheduled[]>([]);
@@ -944,7 +1108,7 @@ function Reminders({ send }: { send: (t: string) => void }) {
   return (
     <section className="page">
       <h1>Reminders</h1>
-      <p className="sub">Follow-ups CareLoop set when you approved something, and messages to Ruth.</p>
+      <p className="sub">Follow-ups CareLoop set when you approved something, and messages to {who}.</p>
       <ul className="rems">
         {rs.map((r) => (
           <li key={r.id} className={r.done ? 'donerem' : ''}>
@@ -967,7 +1131,7 @@ function Reminders({ send }: { send: (t: string) => void }) {
         ))}
         {rs.length === 0 && <li className="none">No reminders yet.</li>}
       </ul>
-      <h2>Scheduled for Ruth</h2>
+      <h2>Scheduled for {who}</h2>
       <ul className="rems">
         {sched.map((m) => (
           <li key={m.id} className={m.status === 'cancelled' ? 'donerem' : ''}>
@@ -1000,19 +1164,19 @@ function Reminders({ send }: { send: (t: string) => void }) {
         ))}
         {sched.length === 0 && <li className="none">Nothing scheduled. Try "Remind Mom at 7pm to take her evening pills".</li>}
       </ul>
-      <h2>Ruth's WhatsApp</h2>
-      <div className="phone" aria-label="Messages to Ruth">
+      <h2>{who === 'them' ? 'Their' : `${who}'s`} WhatsApp</h2>
+      <div className="phone" aria-label={`Messages to ${who}`}>
         {msgs && msgs.thread.length === 0 && <p className="muted small">No messages yet.</p>}
         {msgs?.thread.map((m) => (
           <div key={m.id} className={`bubble ${m.direction}`}>
             {m.body}
-            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'sent_template' ? 'Sent (Twilio template)' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
+            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'sent_template' ? 'Sent (Twilio template)' : m.status === 'preview' ? 'Preview' : m.status) : who}</span>
           </div>
         ))}
       </div>
       {msgs && !msgs.configured && <p className="muted small">WhatsApp isn't connected on this server, so messages show as previews.</p>}
       <div className="chips">
-        <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
+        <button onClick={() => send(`Remind ${who === 'them' ? 'Mom' : who}`)}>Remind {who}</button>
         <button onClick={() => send('Remind Mom in 2 minutes to take her evening pills')}>Remind Mom in 2 minutes</button>
       </div>
     </section>
@@ -1021,12 +1185,31 @@ function Reminders({ send }: { send: (t: string) => void }) {
 
 // ---------------------------------------------------------------- onboarding and Ruth
 
-function Onboarding({ onDone }: { onDone: () => void }) {
+function Onboarding({ home, onDone }: { home: Home | null; onDone: (own: boolean) => void }) {
+  const own = home?.circle.kind === 'own';
   const [step, setStep] = useState(0);
-  const [name, setName] = useState('Ruth Alvarez');
+  const [name, setName] = useState(own ? home?.circle.patient ?? '' : '');
+  const [called, setCalled] = useState(own ? home?.circle.preferred_name ?? '' : '');
+  const [me, setMe] = useState(own ? home?.circle.owner ?? '' : '');
   const [rel, setRel] = useState('Daughter');
-  const [via, setVia] = useState('WhatsApp');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
   const first = name.split(' ')[0] || 'them';
+  const finish = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      if (!own) await api.reset('blank');
+      await api.change(
+        [{ op: 'set_person', patient: name.trim(), preferred_name: called.trim() || undefined, owner: me.trim() || undefined, owner_relation: rel.toLowerCase() }],
+        'onboarding',
+      );
+      onDone(true);
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : "Couldn't save. Is the server running?");
+      setBusy(false);
+    }
+  };
   return (
     <main className="onb" id="main">
       <div className="glow" aria-hidden="true" />
@@ -1038,16 +1221,19 @@ function Onboarding({ onDone }: { onDone: () => void }) {
         ) : (
           <span className="back-sp" />
         )}
-        <p className="muted small">Step {step + 1} of 4</p>
+        <p className="muted small">Step {step + 1} of 3</p>
         {step === 0 && (
           <>
             <h1>Your parent's medicine paperwork, in one conversation.</h1>
             <p className="sub">CareLoop remembers every call, letter and refill date, and tells you what needs you.</p>
             <button className="primary big" onClick={() => setStep(1)}>
-              Get started
+              Start with my own information
             </button>
-            <button className="ghost big" onClick={onDone}>
-              Explore with sample data
+            {!own && (
+              <p className="muted small">This clears the sample data and starts an empty record and memory.</p>
+            )}
+            <button className="ghost big" onClick={() => onDone(false)}>
+              {own ? 'Skip for now' : 'Explore with sample data'}
             </button>
           </>
         )}
@@ -1056,44 +1242,32 @@ function Onboarding({ onDone }: { onDone: () => void }) {
             <label htmlFor="n">
               <h1>Who are you caring for?</h1>
             </label>
-            <input id="n" className="field" value={name} onChange={(e) => setName(e.target.value)} required />
-            <p className="muted small">This demo uses the sample circle for Ruth Alvarez.</p>
+            <input id="n" className="field" value={name} placeholder="Their full name" onChange={(e) => setName(e.target.value)} required />
+            <label htmlFor="c" className="muted small block onb-label">What the family calls them (optional)</label>
+            <input id="c" className="field" value={called} placeholder="Mom" onChange={(e) => setCalled(e.target.value)} />
+            <label htmlFor="me" className="muted small block onb-label">Your name</label>
+            <input id="me" className="field" value={me} onChange={(e) => setMe(e.target.value)} required />
             <button className="primary big">Continue</button>
           </form>
         )}
         {step === 2 && (
-          <form onSubmit={(e) => { e.preventDefault(); setStep(3); }}>
+          <form onSubmit={(e) => { e.preventDefault(); void finish(); }}>
             <fieldset>
               <legend>
                 <h1>How are you related to {first}?</h1>
               </legend>
               <div className="opts">
-                {['Daughter', 'Son', 'Partner', 'Friend or aide'].map((r) => (
+                {['Daughter', 'Son', 'Partner', 'Grandchild', 'Friend or aide'].map((r) => (
                   <label key={r} className={rel === r ? 'opt on' : 'opt'}>
                     <input type="radio" name="rel" checked={rel === r} onChange={() => setRel(r)} /> {r}
                   </label>
                 ))}
               </div>
             </fieldset>
-            <button className="primary big">Continue</button>
-          </form>
-        )}
-        {step === 3 && (
-          <form onSubmit={(e) => { e.preventDefault(); onDone(); }}>
-            <fieldset>
-              <legend>
-                <h1>How should {first} get reminders?</h1>
-              </legend>
-              <div className="opts">
-                {['WhatsApp', 'Text message'].map((r) => (
-                  <label key={r} className={via === r ? 'opt on' : 'opt'}>
-                    <input type="radio" name="via" checked={via === r} onChange={() => setVia(r)} /> {r}
-                  </label>
-                ))}
-              </div>
-              <p className="muted small">Reminders never include health details. You approve each one.</p>
-            </fieldset>
-            <button className="primary big">Start chatting</button>
+            {err && <p className="qf-err">{err}</p>}
+            <button className="primary big" disabled={busy}>
+              {busy ? 'Setting up' : 'Next: medicines and contacts'}
+            </button>
           </form>
         )}
       </div>
@@ -1107,16 +1281,18 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
   const runout = home?.coming_up.find((c) => c.kind === 'runout');
   const day = runout ? new Date(runout.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' }) : '';
   const helpers = home?.members ?? [];
+  const n = namesFrom(home);
+  const carer = n.owner || 'Your family';
   const cards = [
     <>
-      <p className="r-eyebrow">Hello Ruth</p>
-      <p className="r-big">Maya is taking care of your pill refill.</p>
+      <p className="r-eyebrow">Hello{n.first !== 'them' ? ` ${n.first}` : ''}</p>
+      <p className="r-big">{carer} is taking care of your pill refill.</p>
       <p className="r-mid">You don't need to do anything today.</p>
     </>,
     <>
       <p className="r-eyebrow">Good to know</p>
       <p className="r-big">{runout ? `Your pills last until ${day}.` : 'Your pills are on track.'}</p>
-      <p className="r-mid">Maya will tell you when the refill is ready.</p>
+      <p className="r-mid">{carer} will tell you when the refill is ready.</p>
     </>,
     <>
       <p className="r-eyebrow">Your helpers</p>
@@ -1142,7 +1318,7 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
       <header className="r-bar">
         <span className="word">CareLoop</span>
         <button className="ghost" onClick={onBack}>
-          Back to Maya's view
+          Back to {n.owner ? `${n.owner}'s` : 'your'} view
         </button>
       </header>
       <main id="main" className="r-main">
