@@ -60,8 +60,9 @@ Facts:
 - If two facts disagree, say both and where each came from. Never pick one.
 - Dates come from the rules engine in the record. Don't compute dates yourself.
 
-Reminders: when Maya asks to remind Mom or Ruth of something, call schedule_whatsapp_reminder with
-her words. It only drafts: tell her when it will go out and that she approves it in the Approvals tab.
+Reminders: when the caregiver asks to remind the person they care for of something (once, every day, or
+to change or stop a daily reminder), call schedule_whatsapp_reminder with their words. It only drafts: tell
+them when it will go out and that they approve it in the Approvals tab. If it returns ask_user, ask that.
 You cannot send anything yourself."""
 
 
@@ -111,15 +112,20 @@ async def get_open_items(params: FunctionCallParams):
 
 
 async def schedule_whatsapp_reminder(params: FunctionCallParams, request: str):
-    """Draft a WhatsApp reminder for Ruth. It is sent at the requested time only after Maya approves it in the app.
+    """Draft a WhatsApp reminder: once, every day at set times, or a change to or stop of a daily one.
+    It is sent only after approval in the app. If the result has ask_user, ask that and call again.
 
     Args:
         request: Maya's request in her own words, including the time, e.g. "remind Mom at 7pm to take her evening pills".
     """
     try:
         a = await _post("/api/actions", {"kind": "patient_reminder", "request": request})
-        await params.result_callback({"drafted": True, "message": a["body"], "sends": a.get("send_at_local") or "right after approval",
-                                      "next_step": "Maya approves it in the Approvals tab."})
+        if a.get("clarify"):  # unclear time: ask, then call again with the whole request plus the answer
+            await params.result_callback({"drafted": False, "ask_user": a["clarify"]})
+            return
+        await params.result_callback({"drafted": True, "message": a["body"],
+                                      "sends": a.get("schedule_text") or a.get("send_at_local") or "right after approval",
+                                      "next_step": "It goes out only after approval in the Approvals tab."})
     except Exception as e:
         logger.warning(f"schedule_whatsapp_reminder failed: {e}")
         await params.result_callback({"error": "I couldn't draft that reminder."})

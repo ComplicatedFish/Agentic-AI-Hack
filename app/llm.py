@@ -9,6 +9,7 @@ from . import config
 
 log = logging.getLogger("careloop.llm")
 _client = None
+MIN_TOKENS = 4000
 
 
 def client():
@@ -30,6 +31,8 @@ def json_call(model: str, system: str, user: str, schema: dict[str, Any], max_to
         return None
     import anthropic
 
+    # The model may think before it answers; a small budget can go entirely on thinking and leave no JSON.
+    max_tokens = max(max_tokens, MIN_TOKENS)
     try:
         resp = client().messages.create(
             model=model,
@@ -41,6 +44,9 @@ def json_call(model: str, system: str, user: str, schema: dict[str, Any], max_to
         if resp.stop_reason == "refusal":
             return None
         text = next((b.text for b in resp.content if b.type == "text"), "")
+        if not text:
+            log.warning("json_call got no answer (stop_reason=%s, %s output tokens)", resp.stop_reason, resp.usage.output_tokens)
+            return None
         return json.loads(text)
     except (anthropic.APIStatusError, anthropic.APIConnectionError, json.JSONDecodeError) as e:
         log.warning("json_call failed: %s", e)

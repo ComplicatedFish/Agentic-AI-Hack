@@ -48,6 +48,10 @@ def present(a: dict[str, Any]) -> dict[str, Any]:
     a["files"] = db.unj(a.get("files"), [])
     a["delivery"] = db.unj(a.get("delivery"), None)
     a["send_at_local"] = reminders.fmt_local(a.get("send_at"))
+    a["schedule"] = db.unj(a.get("schedule"), None)
+    sch = a["schedule"]
+    a["schedule_text"] = ("Stops the daily reminder" if sch.get("cancel") else
+                          f"Every day at {reminders.fmt_times(sch['times'])}") if sch else ""
     in_conflict = facts.numbers_in_conflict()
     a["numbers_view"] = [
         {"value": n, "pretty": facts.pretty_phone(n), "in_conflict": n in in_conflict,
@@ -75,6 +79,7 @@ def draft(kind: str, open_item_id: int | None = None, request: str | None = None
     if existing:  # one pending plain draft per kind; drafting again returns it
         return present(existing)
     send_at = None
+    schedule: dict[str, Any] | None = None
     if kind == "refax_request":
         lee = db.one("SELECT * FROM contacts WHERE id='ct_lee'")
         if not lee or not facts.current(subject=APPEALS, predicate="fax_number"):
@@ -102,10 +107,22 @@ def draft(kind: str, open_item_id: int | None = None, request: str | None = None
         }
     else:
         parsed = reminders.parse_request(request) if request else None
+        if parsed and parsed["question"]:
+            return {"clarify": parsed["question"], "request": request}  # nothing drafted until it's clear
         send_at = parsed["send_at"] if parsed else None
+        who = whatsapp.patient_label()
+        if parsed and parsed["change"] == "cancel":
+            schedule = {"cancel": parsed["schedule_id"]}
+        elif parsed and parsed["repeat_times"]:
+            schedule = {"times": parsed["repeat_times"], "replaces": parsed["schedule_id"] if parsed["change"] == "change" else None}
+        if schedule:
+            send_at = None
+            times_txt = reminders.fmt_times(schedule["times"]) if schedule.get("times") else ""
+            title = (f"Stop the daily WhatsApp reminder for {who}" if schedule.get("cancel") else
+                     f"{'Change the daily' if schedule.get('replaces') else 'Daily'} WhatsApp reminder for {who}: {times_txt}")
         row = {
-            "title": f"WhatsApp reminder for {whatsapp.patient_label()}, {parsed['send_at_local']}" if parsed
-                     else f"WhatsApp reminder for {whatsapp.patient_label()}",
+            "title": title if schedule else (f"WhatsApp reminder for {who}, {parsed['send_at_local']}" if parsed
+                                             else f"WhatsApp reminder for {who}"),
             "recipient": f"{whatsapp.patient_label()} (WhatsApp)",
             "recipient_number": config.RUTH_WHATSAPP_TO or None,
             "body": parsed["body"] if parsed else whatsapp.patient_reminder_body(),
@@ -115,10 +132,11 @@ def draft(kind: str, open_item_id: int | None = None, request: str | None = None
         whatsapp.assert_content_free(row["body"])
     with db.tx() as c:
         cur = c.execute(
-            "INSERT INTO actions (circle_id, kind, open_item_id, title, recipient, recipient_number, body, numbers, evidence, status, send_at, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?)",
+            "INSERT INTO actions (circle_id, kind, open_item_id, title, recipient, recipient_number, body, numbers, evidence, status,"
+            " send_at, schedule, created_at) VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?)",
             [config.CIRCLE_ID, kind, open_item_id, row["title"], row["recipient"], row["recipient_number"], row["body"],
-             db.j(row["numbers"]), db.j(row["evidence"]), send_at, db.now()],
+             db.j(row["numbers"]), db.j(row["evidence"]), send_at, db.j(schedule) if kind == "patient_reminder" and schedule else None,
+             db.now()],
         )
         new_id = cur.lastrowid
     return present(_row(new_id))
@@ -181,6 +199,16 @@ def approve(action_id: int, checked_numbers: bool, by: str = "Maya") -> dict[str
             c.execute("INSERT INTO reminders (circle_id, text, due, who, source, file, created_at) VALUES (?,?,?,?,?,?,?)",
                       [config.CIRCLE_ID, summary + ", ref A-4471", follow.isoformat() + "T09:00", "Maya", f"action {a['id']}", files[-1], db.now()])
         delivery = {"channel": "fax", "status": "ready", "note": "PDF ready to fax to Dr. Lee's office."}
+    elif a["kind"] == "patient_reminder" and a.get("schedule"):
+        sch = db.unj(a["schedule"], {})
+        if sch.get("cancel"):
+            reminders.cancel_schedule(sch["cancel"])
+            delivery = {"channel": "whatsapp", "status": "stopped", "note": "The daily reminder is stopped."}
+        else:
+            s = (reminders.update_schedule(sch["replaces"], sch["times"], a["body"]) if sch.get("replaces")
+                 else reminders.create_schedule(a["id"], a["body"], sch["times"]))
+            delivery = {"channel": "whatsapp", "status": "scheduled", "schedule_id": s["id"], "send_at": s["next_at"],
+                        "send_at_local": s["next_local"], "repeat": f"Every day at {s['times_local']}"}
     elif a["kind"] == "patient_reminder":
         delivery = reminders.schedule(a)
         when = delivery.get("send_at_local")

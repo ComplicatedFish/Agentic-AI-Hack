@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import difflib
 import re
 import threading
 from datetime import date, timedelta
@@ -268,7 +269,10 @@ def _work() -> None:
                 _sync(change_id, entities, label)
         except Exception as e:  # never kill the worker
             log.warning("memory sync for change %s failed: %s", change_id, e)
-            _set_memory(change_id, None, "failed", str(e)[:300])
+            try:
+                _set_memory(change_id, None, "failed", str(e)[:300])
+            except Exception:  # the database itself went away (a re-seed): nothing to record it in
+                pass
         finally:
             _q.task_done()
 
@@ -709,6 +713,10 @@ Turn the message into changes. Rules:
 - "X said they'd do Y by Z" is add_promise (made_by X). "X did Y" for an open promise is close_promise (give its id).
 - set_person for the person's name, what the family calls them ("Mom"), date of birth, conditions, the caregiver's own name
   and relation, and the insurer. Conditions are the whole comma-separated list after the change (record plus new ones).
+- CareLoop follows ONE person cared for. Never put a different person in set_person's patient field: if the message
+  adds or describes another patient, still give set_person with that person's name, and nothing about them goes
+  anywhere else (CareLoop will check with the user). Change the name only to correct it
+  ("his name is actually ...").
 - prior auth status: none, submitted, approved, denied. Appeal status: not_filed, filed, approved, denied.
 - Anything worth remembering that fits nowhere else (allergies, preferences, appointments, how to reach someone) is add_note
   with the user's words as text and a short title.
@@ -846,8 +854,44 @@ def _replaces(kind: str, op: dict, before: dict | None) -> list[str]:
     return out
 
 
+NEW_PERSON = re.compile(r"\b(new|another|second|other|add(?:ing)? an?)\s+(patient|person)\b", re.I)
+RENAME = re.compile(r"\b(name is (actually|really)|real name|rename|wrong name|misspel|spelled)", re.I)
+
+
+def _same_person(a: str, b: str) -> bool:
+    """A spelling fix or a fuller name is the same person; anything else is someone new."""
+    a, b = a.strip().lower(), b.strip().lower()
+    if not a or not b or a == b:
+        return True
+    wa, wb = set(a.split()), set(b.split())
+    if wa <= wb or wb <= wa:  # "John" -> "John Doe"
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.8  # "Jon Doe" -> "John Doe"
+
+
+def other_person(ops: list[dict[str, Any]]) -> str | None:
+    """The name of a different person this message would put in place of the one CareLoop follows, if any."""
+    current = profile()["patient"]
+    for op in ops:
+        new = (op.get("patient") or op.get("name") or "").strip() if op.get("op") == "set_person" else ""
+        if current and new and not _same_person(current, new):
+            return new
+    return None
+
+
 def propose(text: str, source: str = "chat") -> dict[str, Any]:
     ops, extractor = extract(text)
+    ops = [o for o in ops if set(o) - {"op", "id"}]  # a change with nothing in it is not a change
+    other = None if RENAME.search(text) else other_person(ops)
+    if not other and profile()["patient"] and NEW_PERSON.search(text) and not RENAME.search(text):
+        other = "someone new"  # "add a new patient ..." even when Claude left the name out
+    if other:  # never swap the person cared for: nothing is proposed, and the chat explains why
+        cur = profile()["patient"]
+        return {"id": None, "text": text, "changes": [], "extractor": extractor, "status": "blocked",
+                "notice": f"I can't add another person yet: CareLoop follows one person at a time, and right now "
+                          f"that's {cur}. Saving this would file {other}'s details under {cur}'s record, so I haven't "
+                          f"changed anything. To follow {other} instead, use Reset, then Start blank."
+                          + (f" If {cur}'s name was just wrong, say \"{cur}'s name is actually {other}\"." if other != "someone new" else "")}
     with db.tx() as c:
         cur = c.execute("INSERT INTO proposals (circle_id, text, ops, extractor, status, created_at) VALUES (?,?,?,?, 'pending', ?)",
                         [config.CIRCLE_ID, text.strip()[:2000], db.j(ops), extractor, db.now()])
@@ -927,7 +971,7 @@ def view(include_history: bool = True) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- reset
 TABLES = ["circles", "members", "contacts", "medications", "appeals", "prior_auths", "promises", "facts", "open_items",
-          "answers", "calls", "actions", "reminders", "messages", "scheduled_messages", "changes", "cards", "notes", "proposals"]
+          "answers", "calls", "actions", "reminders", "messages", "scheduled_messages", "schedules", "changes", "cards", "notes", "proposals"]
 
 
 def _drain() -> None:

@@ -18,10 +18,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, ask, calls, config, db, facts, memory, people, reminders, rules, whatsapp
+from . import actions, ask, calls, config, db, facts, memory, people, reminders, router, rules, whatsapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("careloop")
+
+# A new id each time the server starts. The UI keeps its chat in the browser and clears it when this
+# changes, so a restart is a fresh session: the chat starts empty and answers come back from memory.
+BOOT_ID = __import__("uuid").uuid4().hex[:12]
 
 
 
@@ -55,7 +59,7 @@ class ConfirmIn(BaseModel):
 class ActionIn(BaseModel):
     kind: str = Field(pattern="^(refax_request|patient_reminder)$")
     open_item_id: int | None = None
-    request: str | None = Field(default=None, max_length=300)  # "remind Mom at 7pm to ..." (patient_reminder)
+    request: str | None = Field(default=None, max_length=600)  # "remind Mom at 7pm to ..." (patient_reminder)
 
 
 class ApproveIn(BaseModel):
@@ -81,6 +85,14 @@ class ChangesIn(BaseModel):
 
 class ProposeIn(BaseModel):
     text: str = Field(min_length=2, max_length=2000)
+
+
+class RouteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class ScheduleIn(BaseModel):
+    times: list[str] = Field(min_length=1, max_length=8)
 
 
 class ResetIn(BaseModel):
@@ -117,6 +129,7 @@ def home():
         "coming_up": coming[:3],
         "pending_actions": len(actions.list_actions("pending")),
         "memory": memory.get().name,
+        "boot": BOOT_ID,
     }
 
 
@@ -284,6 +297,36 @@ def send_scheduled_now(scheduled_id: int):
     if not reminders.send_now(scheduled_id):
         raise HTTPException(409, "Only a scheduled message can be sent now")
     return db.one("SELECT id, status, error FROM scheduled_messages WHERE id=?", [scheduled_id])
+
+
+@app.get("/api/schedules")
+def get_schedules():
+    """Daily WhatsApp reminders that are on."""
+    return reminders.list_schedules()
+
+
+@app.patch("/api/schedules/{schedule_id}")
+def patch_schedule(schedule_id: int, body: ScheduleIn):
+    """Change a daily reminder's times from the Reminders page (the page edit is the approval)."""
+    try:
+        return reminders.update_schedule(schedule_id, body.times)
+    except KeyError:
+        raise HTTPException(404, "No such daily reminder")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/schedules/{schedule_id}/cancel")
+def cancel_schedule(schedule_id: int):
+    if not reminders.cancel_schedule(schedule_id):
+        raise HTTPException(404, "No active daily reminder with that id")
+    return {"ok": True}
+
+
+@app.post("/api/route")
+def post_route(body: RouteIn):
+    """Which flow a chat message belongs to (question, update, reminder, call, refax); null without Claude."""
+    return router.route(body.text)
 
 
 @app.post("/api/scheduled/{scheduled_id}/cancel")

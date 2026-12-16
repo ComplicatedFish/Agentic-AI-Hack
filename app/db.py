@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_i
   source TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, text TEXT, ops TEXT, extractor TEXT,
   status TEXT DEFAULT 'pending', result TEXT, created_at TEXT, decided_at TEXT);
+CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, action_id INTEGER, body TEXT,
+  times TEXT, status TEXT DEFAULT 'active', next_at TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS memory_log (id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT, dataset TEXT, detail TEXT, created_at TEXT);
 """
 
@@ -80,7 +82,8 @@ def tx() -> Iterator[sqlite3.Connection]:
 # Columns added after the first release; ALTER them into databases made before.
 MIGRATIONS = [("actions", "send_at", "TEXT"), ("circles", "insurer", "TEXT"), ("circles", "owner_relation", "TEXT"),
               ("circles", "kind", "TEXT"), ("contacts", "role", "TEXT"),
-              ("circles", "dob", "TEXT"), ("circles", "conditions", "TEXT"), ("members", "phone", "TEXT")]
+              ("circles", "dob", "TEXT"), ("circles", "conditions", "TEXT"), ("members", "phone", "TEXT"),
+              ("actions", "schedule", "TEXT"), ("scheduled_messages", "schedule_id", "INTEGER")]
 
 
 def init() -> None:
