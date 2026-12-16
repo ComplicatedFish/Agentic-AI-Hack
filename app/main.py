@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, ask, calls, config, db, facts, memory, people, reminders, router, rules, whatsapp
+from . import actions, ask, calls, config, db, facts, memory, people, persons, reminders, router, rules, whatsapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("careloop")
@@ -32,6 +32,10 @@ BOOT_ID = __import__("uuid").uuid4().hex[:12]
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    persons.ensure()
+    for pid in persons.ids():  # bring every person's file up to date
+        with persons.using(pid):
+            db.init()
     log.info("CareLoop up. memory=%s ask_model=%s today=%s", memory.get().name, config.ASK_MODEL, config.TODAY)
     sender = asyncio.create_task(reminders.loop())  # sends approved WhatsApp reminders when due
     yield
@@ -39,6 +43,45 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="CareLoop", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+
+
+class PersonScope:
+    """X-CareLoop-Person: p2 makes a request work on that person's record. Without it, the person open."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        pid = None
+        if scope["type"] == "http":
+            pid = dict(scope.get("headers") or []).get(b"x-careloop-person", b"").decode()[:12]
+        if pid and pid in persons.ids():
+            with persons.using(pid):
+                await self.inner(scope, receive, send)
+        else:
+            await self.inner(scope, receive, send)
+
+
+app.add_middleware(PersonScope)
+
+
+def _about(text: str):
+    """The person a chat message is about: the one it names, else the one this request is for.
+    Raises _Clarify when it could be two people."""
+    pid, question = persons.target(text or "")
+    if question:
+        raise _Clarify(question)
+    return persons.using(pid or persons.current_id())
+
+
+class _Clarify(Exception):
+    pass
+
+
+def _with_person(res):
+    if isinstance(res, dict) and "person" not in res:
+        res["person"] = persons.info()
+    return res
 
 
 # ---------------------------------------------------------------- models
@@ -130,6 +173,8 @@ def home():
         "pending_actions": len(actions.list_actions("pending")),
         "memory": memory.get().name,
         "boot": BOOT_ID,
+        "person": persons.info(),
+        "persons": persons.everyone(),
     }
 
 
@@ -167,7 +212,11 @@ def open_item_done(item_id: int):
 # ---------------------------------------------------------------- ask + why
 @app.post("/api/ask")
 def post_ask(body: AskIn):
-    return ask.ask(body.question, body.about)
+    try:
+        with _about(body.question):
+            return _with_person(ask.ask(body.question, body.about))
+    except _Clarify as q:
+        return {"clarify": str(q)}
 
 
 @app.get("/api/answers/{answer_id}/why")
@@ -206,7 +255,11 @@ def memory_status():
 # ---------------------------------------------------------------- calls
 @app.post("/api/calls")
 def post_call(body: CallIn):
-    return calls.log_call(body.contact, body.text)
+    try:
+        with _about(f"{body.contact} {body.text}"):
+            return _with_person(calls.log_call(body.contact, body.text))
+    except _Clarify as q:
+        return {"clarify": str(q)}
 
 
 @app.post("/api/calls/{call_id}/confirm")
@@ -230,7 +283,10 @@ def get_actions(status: str | None = None):
 @app.post("/api/actions")
 def post_action(body: ActionIn):
     try:
-        return actions.draft(body.kind, body.open_item_id, body.request)
+        with _about(body.request or ""):
+            return _with_person(actions.draft(body.kind, body.open_item_id, body.request))
+    except _Clarify as q:
+        return {"clarify": str(q), "request": body.request}
     except ValueError as e:
         raise HTTPException(409, str(e))
 
@@ -356,7 +412,10 @@ async def twilio_webhook(request: Request):
     params = {k: str(v) for k, v in form.items()}
     if not _twilio_signature_ok(request, params):  # verify first, store nothing otherwise
         raise HTTPException(403, "Bad signature")
-    whatsapp.record_reply(params.get("From", ""), params.get("Body", ""), params.get("MessageSid"))
+    sender = params.get("From", "").replace("whatsapp:", "")
+    pid = next((p["id"] for p in persons.everyone() if p["whatsapp"] and p["whatsapp"] == sender), persons.active_id())
+    with persons.using(pid):  # a reply goes to the record of the person who sent it
+        whatsapp.record_reply(params.get("From", ""), params.get("Body", ""), params.get("MessageSid"))
     return Response("<Response></Response>", media_type="application/xml")
 
 
@@ -380,7 +439,11 @@ def post_people_changes(body: ChangesIn):
 @app.post("/api/updates/propose")
 def post_propose(body: ProposeIn):
     """A chat message that tells CareLoop something: the changes it would make, for confirmation."""
-    return people.propose(body.text)
+    try:
+        with _about(body.text):
+            return _with_person(people.propose(body.text))
+    except _Clarify as q:
+        return {"id": None, "text": body.text, "changes": [], "status": "blocked", "notice": str(q)}
 
 
 @app.post("/api/updates/{proposal_id}/confirm")
@@ -397,6 +460,44 @@ def post_confirm_update(proposal_id: int, body: ConfirmIn | None = None):
 def post_discard_update(proposal_id: int):
     people.discard(proposal_id)
     return {"ok": True}
+
+
+class PersonIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/persons")
+def get_persons():
+    """Everyone you care for, and which one is open."""
+    return persons.everyone()
+
+
+@app.post("/api/persons")
+def post_person(body: PersonIn):
+    """Add a person you care for, with a record of their own, and open it."""
+    pid = persons.create(body.name)
+    persons.activate(pid)
+    return persons.info(pid)
+
+
+@app.post("/api/persons/{pid}/open")
+def open_person(pid: str):
+    try:
+        persons.activate(pid)
+    except KeyError:
+        raise HTTPException(404, "No such person")
+    return persons.info(pid)
+
+
+@app.delete("/api/persons/{pid}")
+def delete_person(pid: str):
+    try:
+        persons.remove(pid)
+    except KeyError:
+        raise HTTPException(404, "No such person")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True, "open": persons.active_id()}
 
 
 @app.post("/api/reset")

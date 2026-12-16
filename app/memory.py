@@ -304,11 +304,61 @@ def render_fact_graph() -> str:
 _memory: CogneeMemory | LocalMemory | None = None
 
 
-def get() -> CogneeMemory | LocalMemory:
+def scoped(dataset: str) -> str:
+    """Each person's memory lives in their own datasets: careloop_calls for the first person (as before),
+    careloop_calls__p2 for the second, and so on. The build checkpoint is shared."""
+    from . import persons
+
+    pid = persons.current_id()
+    if dataset == "careloop_checkpoints" or pid == persons.FIRST or "__" in dataset:
+        return dataset
+    return f"{dataset}__{pid}"
+
+
+def unscoped(dataset: str) -> str:
+    return dataset.split("__")[0]
+
+
+class Scoped:
+    """The memory backend, seen from one person: dataset names in and out are the plain ones."""
+
+    def __init__(self, inner: CogneeMemory | LocalMemory) -> None:
+        self.inner = inner
+        self.name = inner.name
+
+    def remember(self, text: str, dataset: str) -> str | None:
+        return self.inner.remember(text, scoped(dataset))
+
+    def recall(self, question: str, datasets: list[str]) -> list[dict[str, Any]]:
+        out = self.inner.recall(question, [scoped(d) for d in datasets])
+        for r in out:
+            r["dataset"] = ",".join(unscoped(d) for d in str(r.get("dataset", "")).split(","))
+        return out
+
+    def forget(self, data_id: str, dataset: str) -> bool:
+        return self.inner.forget(data_id, scoped(dataset))
+
+    def empty(self, dataset: str) -> None:
+        self.inner.empty(scoped(dataset))
+
+    def improve(self, dataset: str) -> dict[str, Any]:
+        return self.inner.improve(scoped(dataset))
+
+    def graph_html(self, dataset: str) -> str:
+        return self.inner.graph_html(scoped(dataset))
+
+    def stats(self) -> dict[str, Any]:
+        return self.inner.stats()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+def get() -> Scoped:
     global _memory
     if _memory is None:
         _memory = CogneeMemory() if config.cognee_configured() else LocalMemory()
-    return _memory
+    return Scoped(_memory)
 
 
 # ---------------------------------------------------------------------------

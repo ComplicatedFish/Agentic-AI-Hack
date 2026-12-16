@@ -56,6 +56,15 @@ The ••• menu has **Start blank (your own data)** and **Load sample data**.
 
 Dates still use `CARELOOP_TODAY` (default Dec 15, 2026). Set it to today's date when you test with real dates.
 
+### Several people you care for
+
+Each person cared for has a record of their own: their own database file (`careloop.db` for the first,
+`careloop.p2.db`, `careloop.p3.db` ... after) and their own memory datasets, so medicines, doctors,
+notes and reminders never mix. Add someone on the People page or in chat ("add a new patient, Ramesh
+Reddy, diabetes"). The header switches who's open. A chat message that names someone else ("remind
+Arnav at 4pm") goes to their record; if it could be two people, CareLoop asks. Each person can have
+their own WhatsApp number (People page); otherwise reminders go to `RUTH_WHATSAPP_TO`.
+
 ## The 3-minute demo
 
 1. `./run.sh --seed`: three sources go into three Cognee datasets and the facts go into SQLite. Then run `scripts/restart.sh`: a fresh process with an empty context.

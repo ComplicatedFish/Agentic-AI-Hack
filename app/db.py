@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import sqlite3
+from contextvars import ContextVar
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -48,6 +50,8 @@ CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_i
   source TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, text TEXT, ops TEXT, extractor TEXT,
   status TEXT DEFAULT 'pending', result TEXT, created_at TEXT, decided_at TEXT);
+CREATE TABLE IF NOT EXISTS persons (id TEXT PRIMARY KEY, file TEXT, status TEXT DEFAULT 'active', active INTEGER DEFAULT 0,
+  created_at TEXT);
 CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, action_id INTEGER, body TEXT,
   times TEXT, status TEXT DEFAULT 'active', next_at TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS memory_log (id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT, dataset TEXT, detail TEXT, created_at TEXT);
@@ -58,8 +62,33 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Each person cared for has their own database file (see persons.py). A request, a background job or a
+# test picks the person with using(); otherwise the person the app has open (set_active) is used.
+_person_db: ContextVar[pathlib.Path | None] = ContextVar("careloop_person_db", default=None)
+_active_db: pathlib.Path | None = None
+
+
+def path() -> pathlib.Path:
+    """The database file of the person this code is working on."""
+    return _person_db.get() or _active_db or config.DB_PATH
+
+
+def set_active(p: pathlib.Path | None) -> None:
+    global _active_db
+    _active_db = p
+
+
+@contextmanager
+def using(p: pathlib.Path) -> Iterator[None]:
+    token = _person_db.set(pathlib.Path(p))
+    try:
+        yield
+    finally:
+        _person_db.reset(token)
+
+
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(config.DB_PATH, timeout=10)
+    conn = sqlite3.connect(path(), timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -83,7 +112,7 @@ def tx() -> Iterator[sqlite3.Connection]:
 MIGRATIONS = [("actions", "send_at", "TEXT"), ("circles", "insurer", "TEXT"), ("circles", "owner_relation", "TEXT"),
               ("circles", "kind", "TEXT"), ("contacts", "role", "TEXT"),
               ("circles", "dob", "TEXT"), ("circles", "conditions", "TEXT"), ("members", "phone", "TEXT"),
-              ("actions", "schedule", "TEXT"), ("scheduled_messages", "schedule_id", "INTEGER")]
+              ("actions", "schedule", "TEXT"), ("scheduled_messages", "schedule_id", "INTEGER"), ("circles", "whatsapp", "TEXT")]
 
 
 def init() -> None:

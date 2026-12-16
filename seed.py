@@ -4,6 +4,7 @@
     python seed.py --keep     # keep an existing careloop.db
 """
 from __future__ import annotations
+import pathlib
 
 import sys
 
@@ -49,8 +50,18 @@ def seed_sql(y: dict) -> None:
 
 
 def seed(with_memory: bool = True, wipe: bool = True) -> dict:
-    if wipe and config.DB_PATH.exists():
-        config.DB_PATH.unlink()
+    if wipe:  # back to one person: the sample, in the first file
+        for f in config.DB_PATH.parent.glob(f"{config.DB_PATH.stem}.p*{config.DB_PATH.suffix}*"):
+            f.unlink()
+        for suffix in ("", "-wal", "-shm"):
+            pathlib.Path(str(config.DB_PATH) + suffix).unlink(missing_ok=True)
+        db.set_active(None)
+        with db.using(config.DB_PATH):
+            return _seed(with_memory, wipe)
+    return _seed(with_memory, wipe)
+
+
+def _seed(with_memory: bool, wipe: bool) -> dict:
     db.init()
     y = load_yaml()
     seed_sql(y)

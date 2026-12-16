@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ApiError, ChangeRow, Op, People as PeopleData, api } from './api';
+import { ApiError, ChangeRow, Op, People as PeopleData, PersonInfo, api } from './api';
 
 // The People page: everything CareLoop knows about the person, editable, with a live log of
 // what changed and what the memory (Cognee) forgot and remembered because of it.
@@ -132,9 +132,12 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
   const [err, setErr] = useState('');
   const [sel, setSel] = useState<Sel>(null);
   const [open, setOpen] = useState(''); // which form is open
+  const [ps, setPs] = useState<PersonInfo[]>([]); // everyone you care for
   const load = useCallback(async () => {
     try {
-      setD(await api.people());
+      const [people, persons] = await Promise.all([api.people(), api.persons()]);
+      setD(people);
+      setPs(persons);
       setErr('');
     } catch {
       setErr("Can't reach the CareLoop server.");
@@ -162,11 +165,48 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
     setOpen('');
     setSel(s);
   };
+  // Open someone else's record: the whole app (chat, approvals, reminders) follows.
+  const openPerson = async (id: string) => {
+    await api.openPerson(id);
+    onChanged();
+    await load();
+    go({ kind: 'patient' });
+  };
+  const addPerson = async (name: string) => {
+    const np = await api.addPerson(name);
+    toast(`Added ${np.name}. They have a record of their own.`);
+    onChanged();
+    await load();
+    go({ kind: 'patient' });
+  };
+  const removePerson = async (id: string, name: string) => {
+    if (!window.confirm(`Remove ${name} from CareLoop? This deletes their record: medicines, contacts, notes, drafts and reminders.`)) return;
+    try {
+      await api.removePerson(id);
+      toast(`Removed ${name}.`);
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'Removing failed.');
+    }
+    onChanged();
+    await load();
+    go(null);
+  };
+  const me = ps.find((x) => x.active);
 
   if (!d) return <section className="page">{err ? <p className="banner">{err}</p> : <p className="shimmer">Loading</p>}</section>;
   const p = d.person;
 
-  if (sel?.kind === 'patient') return <PatientDetail d={d} open={open} setOpen={setOpen} change={change} back={() => go(null)} />;
+  if (sel?.kind === 'patient')
+    return (
+      <PatientDetail
+        d={d}
+        open={open}
+        setOpen={setOpen}
+        change={change}
+        back={() => go(null)}
+        remove={ps.length > 1 && me ? () => removePerson(me.id, me.name || 'this person') : undefined}
+      />
+    );
   if (sel?.kind === 'member') {
     const m = d.members.find((x) => x.id === sel.id);
     if (m) return <MemberDetail m={m} d={d} open={open} setOpen={setOpen} change={change} back={() => go(null)} />;
@@ -178,7 +218,23 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
       <p className="sub">
         {p.kind === 'sample' ? 'Sample data. Choose Start blank in the ••• menu to enter your own.' : 'Who you care for, and who helps.'}
       </p>
+      <h2 className="pg-h">People you care for</h2>
       <div className="pg-grid">
+        {ps
+          .filter((x) => !x.active && x.name)
+          .map((x) => (
+            <button key={x.id} className="pcard" onClick={() => openPerson(x.id)}>
+              <span className="pcard-top">
+                <span className="pic" aria-hidden="true" />
+                <span className="pname">{x.name}</span>
+              </span>
+              <span className="pmeta">
+                <span className="pchip">Cared for</span>
+                {[x.preferred_name && `“${x.preferred_name}”`, x.conditions].filter(Boolean).join(' · ')}
+              </span>
+              <span className="pfoot">Open their record</span>
+            </button>
+          ))}
         {p.patient ? (
           <button className="pcard" onClick={() => go({ kind: 'patient' })}>
             <span className="pcard-top">
@@ -186,7 +242,7 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
               <span className="pname">{p.patient}</span>
             </span>
             <span className="pmeta">
-              <span className="pchip">Cared for</span>
+              <span className="pchip">{ps.length > 1 ? 'Open now' : 'Cared for'}</span>
               {[p.preferred_name && `“${p.preferred_name}”`, p.dob && `${age(p.dob, d.today)} years`].filter(Boolean).join(' · ')}
             </span>
             <span className="pfoot">
@@ -203,6 +259,29 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
             <span className="pfoot">Add them first</span>
           </button>
         )}
+        {p.patient && (
+          <button className="pcard add" onClick={() => setOpen(open === 'person:add' ? '' : 'person:add')}>
+            <span className="pcard-top">
+              <span className="pic ghosted" aria-hidden="true">
+                +
+              </span>
+              <span className="pname">Add someone you care for</span>
+            </span>
+            <span className="pfoot">They get a record of their own</span>
+          </button>
+        )}
+      </div>
+      {open === 'person:add' && (
+        <div className="pg-form">
+          <QuickForm
+            fields={[{ k: 'name', label: 'Their full name', required: true, placeholder: 'Ramesh Reddy' }]}
+            submit={(v) => addPerson(String(v.name ?? '').trim())}
+            onCancel={() => setOpen('')}
+          />
+        </div>
+      )}
+      {p.patient && <h2 className="pg-h">{p.first ? `${p.first}'s care circle` : 'Care circle'}</h2>}
+      <div className="pg-grid">
         {d.members.map((m) => (
           <button key={m.id} className="pcard" onClick={() => go({ kind: 'member', id: m.id })}>
             <span className="pcard-top">
@@ -221,7 +300,7 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
               <span className="pic ghosted" aria-hidden="true">
                 +
               </span>
-              <span className="pname">Add person</span>
+              <span className="pname">Add a helper</span>
             </span>
             <span className="pfoot">Family, friends or an aide who help</span>
           </button>
@@ -262,6 +341,7 @@ export default function PeoplePage({ onChanged, toast }: { onChanged: () => void
 }
 
 type DetailProps = {
+  remove?: () => void; // take this person off CareLoop (when there's more than one)
   d: PeopleData;
   open: string;
   setOpen: (s: string) => void;
@@ -305,7 +385,7 @@ const linkBtn = (label: string, on: () => void) => (
   </button>
 );
 
-function PatientDetail({ d, open, setOpen, change, back }: DetailProps) {
+function PatientDetail({ d, open, setOpen, change, back, remove }: DetailProps) {
   const p = d.person;
   const toggle = (k: string) => setOpen(open === k ? '' : k);
   const meds = d.medications.filter((m) => m.status === 'active');
@@ -399,6 +479,21 @@ function PatientDetail({ d, open, setOpen, change, back }: DetailProps) {
             </p>
           ) : (
             <p className="muted">Not added</p>
+          )}
+        </Block>
+
+        <Block title="WhatsApp" action={linkBtn(p.whatsapp ? 'Edit' : 'Add', () => toggle('wa'))}>
+          {open === 'wa' ? (
+            <QuickForm
+              fields={[{ k: 'whatsapp', label: 'Their WhatsApp number', placeholder: '(555) 010-0123' }]}
+              initial={{ whatsapp: phone(p.whatsapp) }}
+              submit={(v) => change([{ op: 'set_person', whatsapp: String(v.whatsapp ?? '') || ' ' }])}
+              onCancel={() => setOpen('')}
+            />
+          ) : p.whatsapp ? (
+            <p className="pd-big">{phone(p.whatsapp)}</p>
+          ) : (
+            <p className="muted">Reminders go to the number in the server settings</p>
           )}
         </Block>
 
@@ -608,6 +703,13 @@ function PatientDetail({ d, open, setOpen, change, back }: DetailProps) {
           </div>
         </div>
       </details>
+      {remove && (
+        <p className="pd-remove">
+          <button className="ghost danger" onClick={remove}>
+            Remove {p.patient || 'this person'} from CareLoop
+          </button>
+        </p>
+      )}
     </section>
   );
 }

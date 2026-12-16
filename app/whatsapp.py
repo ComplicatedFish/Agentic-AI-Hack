@@ -84,12 +84,19 @@ def send_to_ruth(body: str = PATIENT_REMINDER_BODY) -> dict[str, Any]:
     return send(body)
 
 
+def patient_number() -> str | None:
+    """The WhatsApp number of the person this record is for: their own, else the one in .env."""
+    from . import people
+
+    return people.profile().get("whatsapp") or config.RUTH_WHATSAPP_TO or None
+
+
 def record_reply(from_number: str, body: str, sid: str | None) -> dict[str, Any]:
     opted_out = body.strip().upper() in {"STOP", "UNSUBSCRIBE", "CANCEL"}
     with db.tx() as c:
         c.execute("INSERT INTO messages (circle_id, direction, channel, counterpart, body, status, external_id, created_at)"
                   " VALUES (?,?,?,?,?,?,?,?)",
-                  [config.CIRCLE_ID, "in", "whatsapp", "Ruth", body[:500], "opted_out" if opted_out else "received", sid, db.now()])
+                  [config.CIRCLE_ID, "in", "whatsapp", patient_label(), body[:500], "opted_out" if opted_out else "received", sid, db.now()])
     return {"opted_out": opted_out}
 
 

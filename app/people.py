@@ -53,6 +53,7 @@ def profile() -> dict[str, Any]:
         "insurer": (c.get("insurer") or "").strip(),
         "dob": (c.get("dob") or "").strip(),
         "conditions": (c.get("conditions") or "").strip(),
+        "whatsapp": (c.get("whatsapp") or "").strip(),
         "kind": c.get("kind") or "sample",
     }
 
@@ -263,14 +264,16 @@ def _start_worker() -> None:
 
 def _work() -> None:
     while True:
-        change_id, entities, label = _q.get()
+        path, change_id, entities, label = _q.get()
         try:
             if not _paused.is_set():
-                _sync(change_id, entities, label)
+                with db.using(path):
+                    _sync(change_id, entities, label)
         except Exception as e:  # never kill the worker
             log.warning("memory sync for change %s failed: %s", change_id, e)
             try:
-                _set_memory(change_id, None, "failed", str(e)[:300])
+                with db.using(path):
+                    _set_memory(change_id, None, "failed", str(e)[:300])
             except Exception:  # the database itself went away (a re-seed): nothing to record it in
                 pass
         finally:
@@ -324,7 +327,7 @@ def _sync(change_id: int, entities: list[str], label: str) -> None:
 
 def _queue(change_id: int, entities: list[str], label: str) -> None:
     _start_worker()
-    _q.put((change_id, entities, label))
+    _q.put((db.path(), change_id, entities, label))
 
 
 # ---------------------------------------------------------------- applying changes
@@ -372,7 +375,9 @@ def apply_op(op: dict[str, Any], source: str, label: str) -> dict[str, Any] | No
 
     if kind == "set_person":
         before = circle()
-        after = {k: s(k) for k in ("patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer")}
+        after = {k: s(k) for k in ("patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "whatsapp")}
+        if after["whatsapp"] and after["whatsapp"].strip():
+            after["whatsapp"] = _phone(after["whatsapp"]) or after["whatsapp"]
         if after["dob"]:
             after["dob"] = _date(after["dob"])
         changed = {k: v for k, v in after.items() if v is not None and v != before.get(k)}
@@ -661,6 +666,7 @@ SCHEMA = {
                     "id": {**_S, "description": "close_promise: the promise id from the record"},
                     "patient": _S, "preferred_name": _S, "dob": {**_S, "description": "YYYY-MM-DD"},
                     "conditions": {**_S, "description": "The full comma-separated list after the change"}, "owner": _S, "owner_relation": _S, "insurer": _S,
+                    "whatsapp": {**_S, "description": "set_person: the person's own WhatsApp number, for reminders"},
                     "relation": _S, "role": _S,
                     "phone": {**_S, "description": "E.164, e.g. +15035550111"}, "fax": {**_S, "description": "E.164"},
                     "last_fill": {**_S, "description": "YYYY-MM-DD"}, "days_supply": {"type": ["integer", "null"]},
@@ -670,7 +676,7 @@ SCHEMA = {
                     "made_by": _S, "what": _S, "due": {**_S, "description": "YYYY-MM-DD"}, "ref": _S,
                     "title": _S, "text": _S,
                 },
-                "required": ["op", "name", "id", "patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "relation", "role",
+                "required": ["op", "name", "id", "patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "whatsapp", "relation", "role",
                              "phone", "fax", "last_fill", "days_supply", "refills", "pharmacy", "required", "status",
                              "deadline", "filed_at", "made_by", "what", "due", "ref", "title", "text"],
                 "additionalProperties": False,
@@ -713,10 +719,10 @@ Turn the message into changes. Rules:
 - "X said they'd do Y by Z" is add_promise (made_by X). "X did Y" for an open promise is close_promise (give its id).
 - set_person for the person's name, what the family calls them ("Mom"), date of birth, conditions, the caregiver's own name
   and relation, and the insurer. Conditions are the whole comma-separated list after the change (record plus new ones).
-- CareLoop follows ONE person cared for. Never put a different person in set_person's patient field: if the message
-  adds or describes another patient, still give set_person with that person's name, and nothing about them goes
-  anywhere else (CareLoop will check with the user). Change the name only to correct it
-  ("his name is actually ...").
+- The record below is one person's. If the message adds or describes a DIFFERENT person (a new patient), give
+  set_person with that person's full name in patient, plus their details (conditions, doctors, medicines) as usual:
+  CareLoop starts a separate record for them. Change the open person's name only to correct it ("his name is
+  actually ...").
 - prior auth status: none, submitted, approved, denied. Appeal status: not_filed, filed, approved, denied.
 - Anything worth remembering that fits nowhere else (allergies, preferences, appointments, how to reach someone) is add_note
   with the user's words as text and a short title.
@@ -794,8 +800,10 @@ def preview(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
             statement = f"Care circle: {name}" + (f" ({op['relation']})" if op.get("relation") else "")
         elif kind == "remove_member":
             statement = f"Remove {name} from the care circle"
+        elif kind == "add_person":
+            statement = f"Add {op['patient']} as a new person you care for, with a record of their own"
         elif kind == "set_person":
-            bits = [f"{k.replace('_', ' ')}: {op[k]}" for k in ("patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer") if op.get(k)]
+            bits = [f"{k.replace('_', ' ')}: {op[k]}" for k in ("patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "whatsapp") if op.get(k)]
             statement = "Person: " + ", ".join(bits)
             before = circle()
         elif kind == "set_prior_auth":
@@ -835,7 +843,7 @@ def _replaces(kind: str, op: dict, before: dict | None) -> list[str]:
         return []
     keys = {"upsert_medication": ["last_fill", "days_supply", "refills", "pharmacy"],
             "upsert_contact": ["phone", "fax", "role"],
-            "set_person": ["patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer"]}.get(kind, [])
+            "set_person": ["patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "whatsapp"]}.get(kind, [])
     out = []
     for k in keys:
         if op.get(k) in (None, "") or before.get(k) in (None, ""):
@@ -856,6 +864,24 @@ def _replaces(kind: str, op: dict, before: dict | None) -> list[str]:
 
 NEW_PERSON = re.compile(r"\b(new|another|second|other|add(?:ing)? an?)\s+(patient|person)\b", re.I)
 RENAME = re.compile(r"\b(name is (actually|really)|real name|rename|wrong name|misspel|spelled)", re.I)
+
+
+_NEW_NAME = re.compile(r"\b(?:new|another|second|other)\s+(?:patient|person)\b[,:]?\s*(?:called|named|is)?\s*"
+                       r"([A-Za-z][\w'-]+(?:\s+[A-Za-z][\w'-]+)?)", re.I)
+_NOT_NAME = {"age", "aged", "with", "who", "and", "has", "is", "condition", "named", "called", "for", "to"}
+
+
+def _name_after_new(text: str) -> str:
+    """'add a new patient Ramesh Reddy, age 45' -> 'Ramesh Reddy' (when Claude left the name out)."""
+    m = _NEW_NAME.search(text)
+    if not m:
+        return ""
+    words = [w for w in m.group(1).split()]
+    while words and words[-1].lower() in _NOT_NAME:
+        words.pop()
+    if not words or words[0].lower() in _NOT_NAME:
+        return ""
+    return " ".join(w[:1].upper() + w[1:] for w in words)
 
 
 def _same_person(a: str, b: str) -> bool:
@@ -885,13 +911,24 @@ def propose(text: str, source: str = "chat") -> dict[str, Any]:
     other = None if RENAME.search(text) else other_person(ops)
     if not other and profile()["patient"] and NEW_PERSON.search(text) and not RENAME.search(text):
         other = "someone new"  # "add a new patient ..." even when Claude left the name out
-    if other:  # never swap the person cared for: nothing is proposed, and the chat explains why
-        cur = profile()["patient"]
-        return {"id": None, "text": text, "changes": [], "extractor": extractor, "status": "blocked",
-                "notice": f"I can't add another person yet: CareLoop follows one person at a time, and right now "
-                          f"that's {cur}. Saving this would file {other}'s details under {cur}'s record, so I haven't "
-                          f"changed anything. To follow {other} instead, use Reset, then Start blank."
-                          + (f" If {cur}'s name was just wrong, say \"{cur}'s name is actually {other}\"." if other != "someone new" else "")}
+    if other:  # someone new: they get a record of their own, never the open person's
+        from . import persons
+
+        name = other if other != "someone new" else _name_after_new(text)
+        if not name:
+            return {"id": None, "text": text, "changes": [], "extractor": extractor, "status": "blocked",
+                    "notice": "What's the new person's full name? Say it like \"Add a new person, Ramesh Reddy, ...\""}
+        same = [x["id"] for x in persons.everyone() if x["name"].lower() == name.lower()]
+        if same and same[0] != persons.current_id():  # they're already here: it's an update to their record
+            with persons.using(same[0]):
+                return {**propose(text, source), "person": persons.info(same[0])}
+        person_ops = [{**o, "patient": name} for o in ops if o.get("op") == "set_person"]
+        ops = [{"op": "add_person", "patient": name}] + person_ops + [o for o in ops if o.get("op") != "set_person"]
+        with db.tx() as c:
+            cur_ = c.execute("INSERT INTO proposals (circle_id, text, ops, extractor, status, created_at) VALUES (?,?,?,?, 'pending', ?)",
+                             [config.CIRCLE_ID, text.strip()[:2000], db.j(ops), extractor, db.now()])
+        return {"id": cur_.lastrowid, "text": text, "changes": preview(ops), "extractor": extractor, "status": "pending",
+                "new_person": name}
     with db.tx() as c:
         cur = c.execute("INSERT INTO proposals (circle_id, text, ops, extractor, status, created_at) VALUES (?,?,?,?, 'pending', ?)",
                         [config.CIRCLE_ID, text.strip()[:2000], db.j(ops), extractor, db.now()])
@@ -907,7 +944,18 @@ def confirm(proposal_id: int, accept: list[int] | None = None) -> dict[str, Any]
         raise ValueError(f"These changes were already {p['status']}.")
     ops = db.unj(p["ops"], [])
     chosen = [o for i, o in enumerate(ops) if accept is None or i in accept]
-    res = apply(chosen, "chat", "Chat")
+    add = next((o for o in chosen if o.get("op") == "add_person"), None)
+    if add:  # a new person: their own record, then their details go there, and they're the one open
+        from . import persons
+
+        pid = persons.create(add["patient"])
+        with persons.using(pid):
+            res = apply([o for o in chosen if o.get("op") != "add_person"], "chat", "Chat")
+        res["changes"].insert(0, {"kind": "person", "text": f"Added {add['patient']}, with a record of their own"})
+        res["person"] = persons.info(pid)
+        persons.activate(pid)
+    else:
+        res = apply(chosen, "chat", "Chat")
     with db.tx() as c:
         c.execute("UPDATE proposals SET status='applied', decided_at=?, result=? WHERE id=?", [db.now(), db.j(res), proposal_id])
     return res
@@ -937,7 +985,7 @@ def view(include_history: bool = True) -> dict[str, Any]:
         x["med_name"] = names.get(x["med_id"], x["med_id"])
     out: dict[str, Any] = {
         "today": _today(),
-        "person": {k: p[k] for k in ("patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "first", "kind")},
+        "person": {k: p[k] for k in ("patient", "preferred_name", "dob", "conditions", "owner", "owner_relation", "insurer", "whatsapp", "first", "kind")},
         "members": db.rows("SELECT * FROM members WHERE circle_id=? AND status='active' ORDER BY name", [cid]),
         "contacts": contacts,
         "medications": meds,
@@ -975,14 +1023,20 @@ TABLES = ["circles", "members", "contacts", "medications", "appeals", "prior_aut
 
 
 def _drain() -> None:
+    """Drop this person's queued memory updates (other people's wait, then run)."""
     _paused.set()
+    keep = []
     try:
         while True:
-            _q.get_nowait()
+            item = _q.get_nowait()
+            if item[0] != db.path():
+                keep.append(item)
             _q.task_done()
     except queue.Empty:
         pass
     _q.join()  # wait for a sync that was already running
+    for item in keep:
+        _q.put(item)
 
 
 _reset_lock = threading.Lock()
@@ -1008,8 +1062,25 @@ def _wipe() -> None:
         _paused.clear()
 
 
+def _reset_all() -> None:
+    """Back to one person, in the first file."""
+    from . import persons
+
+    persons.ensure()
+    persons.drop_others()
+    with persons.using(persons.FIRST):
+        wipe()
+
+
 def reset_blank() -> dict[str, Any]:
-    wipe()
+    from . import persons
+
+    _reset_all()
+    with persons.using(persons.FIRST):
+        return _blank()
+
+
+def _blank() -> dict[str, Any]:
     with db.tx() as c:
         c.execute("INSERT INTO circles (id, patient, preferred_name, owner, kind) VALUES (?, '', '', '', 'own')", [config.CIRCLE_ID])
     _log_change("reset", "Start blank", "reset", "circle", "Started blank: all data and memory cleared", memory_status="none")
@@ -1019,7 +1090,14 @@ def reset_blank() -> dict[str, Any]:
 def reset_sample() -> dict[str, Any]:
     import seed
 
-    wipe()
+    from . import persons
+
+    _reset_all()
+    with persons.using(persons.FIRST):
+        return _sample(seed)
+
+
+def _sample(seed) -> dict[str, Any]:
     seed.seed(with_memory=True, wipe=False)
     _log_change("reset", "Sample data", "reset", "circle", "Loaded the sample data (Ruth Alvarez)", memory_status="none")
     return view()

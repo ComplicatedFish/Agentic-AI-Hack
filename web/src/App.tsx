@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import PeoplePage from './People';
 import { VoiceButton } from './Voice';
-import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Proposal, Reminder, Schedule, Scheduled, Source, Why, api } from './api';
+import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, PersonInfo, Proposal, Reminder, Schedule, Scheduled, Source, Why, api, asPerson, setOpenPerson } from './api';
 
 type Tab = 'chat' | 'people' | 'approvals' | 'reminders';
 
@@ -9,7 +9,7 @@ type Block =
   | { kind: 'answer'; answer: Answer }
   | { kind: 'home' }
   | { kind: 'item'; id: number }
-  | { kind: 'draft'; id: number }
+  | { kind: 'draft'; id: number; person?: string; action?: Action } // person: whose record it's in
   | { kind: 'call'; call: Call }
   | { kind: 'update'; proposal: Proposal }
   | { kind: 'changes'; changes: Change[] }
@@ -134,7 +134,10 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [h, a] = await Promise.all([api.home(), api.actions()]);
+      // Who's open first (it can change from the People page, a chat card or voice), then their drafts.
+      const h = await api.home();
+      setOpenPerson(h.person?.id);
+      const a = await api.actions();
       // The server restarted since this chat began: start a clean chat (memory is on the server).
       setUi((u) => (u.boot === h.boot ? u : { ...u, boot: h.boot, msgs: [] }));
       setHome(h);
@@ -159,13 +162,13 @@ export default function App() {
     const blocked = home?.needs_you.find((i) => i.kind === 'refill_blocked_by_pa');
     const res = await api.draft(what, itemId ?? (what === 'refax_request' ? (conflict ?? blocked)?.id : undefined), request);
     if ('clarify' in res) {
-      clarifyFor.current = { request: res.request, question: res.clarify };
+      clarifyFor.current = { request: res.request ?? request ?? '', question: res.clarify };
       bot(res.clarify);
       return;
     }
     const a = res;
     await refresh();
-    const first = namesFrom(home).first;
+    const first = a.person?.first || namesFrom(home).first;
     if (what === 'patient_reminder')
       bot(
         a.schedule?.cancel
@@ -175,16 +178,19 @@ export default function App() {
             : a.send_at
               ? `Here's the WhatsApp message for ${first}, set for ${a.send_at_local}. It's scheduled only when you approve it.`
               : `Here's exactly what ${first} would get. It goes out only when you approve it.`,
-        [{ kind: 'draft', id: a.id }],
+        [{ kind: 'draft', id: a.id, person: a.person?.id, action: a }],
       );
     else
       bot(
         a.needs_check
           ? 'Drafted. One of these numbers is part of a conflict, so check it before you approve.'
           : 'Drafted. Check it, then approve.',
-        [{ kind: 'draft', id: a.id }],
+        [{ kind: 'draft', id: a.id, person: a.person?.id, action: a }],
       );
   };
+
+  // "For Arnav Nepal: ..." when a message went to someone other than the person open.
+  const forWhom = (p?: PersonInfo) => (p && home?.person && p.id !== home.person.id && p.name ? `For ${p.name}: ` : '');
 
   const send = async (text: string) => {
     if (!text.trim() || thinking) return;
@@ -219,27 +225,40 @@ export default function App() {
             { kind: 'chips', options: ["Dr. Lee's office confirmed 1-800-555-0100 is retired. They re-faxed to 1-800-555-0142 today."] },
           ]);
         } else {
-          const call = await api.logCall(intent.contact, intent.text);
-          bot(call.card.length || call.updates?.length ? "Here's what this call changes. Check it before I save it." : 'Save this call to the record?', [{ kind: 'call', call }]);
+          const res = await api.logCall(intent.contact, intent.text);
+          if ('clarify' in res) {
+            bot(res.clarify);
+            return;
+          }
+          const call = res;
+          bot(forWhom(call.person) + (call.card.length || call.updates?.length ? "Here's what this call changes. Check it before I save it." : 'Save this call to the record?'), [{ kind: 'call', call }]);
         }
       } else if (intent.kind === 'update') {
         const proposal = await api.propose(text);
+        const remind = /\bremind/i.test(text);
         if (proposal.notice) {
           bot(proposal.notice);
+        } else if (proposal.new_person) {
+          // A new person: their reminder is drafted once their record exists (after Save).
+          bot(`This adds ${proposal.new_person} as a new person you care for, with a record of their own. Check it before I save it.`, [
+            { kind: 'update', proposal: { ...proposal, reminder: remind ? text.trim() : undefined } },
+          ]);
         } else if (proposal.changes.length) {
-          bot("Here's what I'd change in the record. Check it before I save it.", [{ kind: 'update', proposal }]);
+          bot(forWhom(proposal.person) + "Here's what I'd change in the record. Check it before I save it.", [{ kind: 'update', proposal }]);
           // "...and remind him every day at 4pm": the reminder part gets its own draft.
-          if (/\bremind/i.test(text)) await draft('patient_reminder', undefined, text.trim());
+          if (remind) await draft('patient_reminder', undefined, text.trim());
         } else {
-          await api.discardUpdate(proposal.id).catch(() => undefined);
+          if (proposal.id) await asPerson(proposal.person?.id, () => api.discardUpdate(proposal.id)).catch(() => undefined);
           const answer = await api.ask(text);
-          bot(undefined, [{ kind: 'answer', answer }]);
+          if ('clarify' in answer) bot(answer.clarify);
+          else bot(forWhom(answer.person) || undefined, [{ kind: 'answer', answer }]);
         }
       } else if (intent.kind === 'draft') {
         await draft(intent.what, undefined, intent.request);
       } else {
         const answer = await api.ask(text, intent.about);
-        bot(undefined, [{ kind: 'answer', answer }]);
+        if ('clarify' in answer) bot(answer.clarify);
+        else bot(forWhom(answer.person) || undefined, [{ kind: 'answer', answer }]);
       }
     } catch (e) {
       bot(undefined, [{ kind: 'error', text: e instanceof ApiError ? e.message : "I couldn't reach CareLoop. Is the server running?" }]);
@@ -298,6 +317,26 @@ export default function App() {
           <span className="orb" aria-hidden="true" />
           <span className="word">CareLoop</span>
           {sample && <span className="pill-sample">Sample data</span>}
+          {(home?.persons?.length ?? 0) > 1 && (
+            <label className="pswitch">
+              <span className="sr-only">Person open</span>
+              <select
+                value={home?.person.id}
+                onChange={async (e) => {
+                  const pick = home?.persons.find((x) => x.id === e.target.value);
+                  await api.openPerson(e.target.value);
+                  await refresh();
+                  if (pick) bot(`Now looking at ${pick.name}. Chat, approvals and reminders are theirs until you switch.`);
+                }}
+              >
+                {home?.persons.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name || 'No name yet'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
         <nav className="seg" aria-label="Sections">
           {(
@@ -407,7 +446,7 @@ interface ChatProps {
   send: (t: string) => void;
   refresh: () => Promise<void>;
   bot: (text: string | undefined, blocks?: Block[]) => void;
-  draft: (what: Action['kind'], itemId?: number) => Promise<void>;
+  draft: (what: Action['kind'], itemId?: number, request?: string) => Promise<void>;
   openWhy: (id: number) => void;
   voice: React.ReactNode;
 }
@@ -664,6 +703,8 @@ function BlockView({ b, ...p }: { b: Block } & ChatProps) {
     case 'item':
       return <ItemCard id={b.id} {...p} />;
     case 'draft': {
+      if (b.person && p.home?.person && b.person !== p.home.person.id)
+        return <OtherDraft id={b.id} person={b.person} first={b.action} refresh={p.refresh} />;
       const a = p.actions.find((x) => x.id === b.id);
       return a ? <DraftCard a={a} refresh={p.refresh} /> : <p className="muted">Loading draft.</p>;
     }
@@ -674,6 +715,30 @@ function BlockView({ b, ...p }: { b: Block } & ChatProps) {
     case 'changes':
       return <Changes changes={b.changes} />;
   }
+}
+
+// A draft in another person's record (made from chat while someone else was open): it loads and acts there.
+function OtherDraft({ id, person, first, refresh }: { id: number; person: string; first?: Action; refresh: () => Promise<void> }) {
+  const [a, setA] = useState<Action | undefined>(first);
+  const load = useCallback(async () => {
+    const all = await asPerson(person, () => api.actions()).catch(() => null);
+    const found = all?.find((x) => x.id === id);
+    if (found) setA({ ...found, person: first?.person });
+  }, [id, person, first]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  if (!a) return <p className="muted">Loading draft.</p>;
+  return (
+    <DraftCard
+      a={a}
+      person={person}
+      refresh={async () => {
+        await load();
+        await refresh();
+      }}
+    />
+  );
 }
 
 function ItemCard({ id, draft, refresh, send }: { id: number } & ChatProps) {
@@ -727,16 +792,21 @@ function ItemCard({ id, draft, refresh, send }: { id: number } & ChatProps) {
   );
 }
 
-function UpdateCard({ proposal, refresh, bot }: { proposal: Proposal } & ChatProps) {
+function UpdateCard({ proposal, refresh, bot, draft }: { proposal: Proposal } & ChatProps) {
   const [state, setState] = useState<'ready' | 'saving' | 'done' | 'discarded'>(proposal.status === 'pending' ? 'ready' : 'done');
   const save = async () => {
     setState('saving');
     try {
-      const res = await api.confirmUpdate(proposal.id);
+      const res = await asPerson(proposal.person?.id, () => api.confirmUpdate(proposal.id));
       setState('done');
+      if (proposal.new_person && res.person) setOpenPerson(res.person.id);
       await refresh();
       const changes = [...res.changes, ...res.errors.map((e) => ({ kind: 'note', text: e.error }))];
-      bot(undefined, [{ kind: 'changes', changes }]);
+      bot(
+        proposal.new_person && res.person ? `${res.person.name} now has a record of their own, and is the person open.` : undefined,
+        [{ kind: 'changes', changes }],
+      );
+      if (proposal.reminder) await draft('patient_reminder', undefined, proposal.reminder);
     } catch (e) {
       setState('ready');
       bot(undefined, [{ kind: 'error', text: e instanceof ApiError ? e.message : 'Saving failed.' }]);
@@ -797,7 +867,7 @@ function CallCard({ call, refresh, bot }: { call: Call } & ChatProps) {
   const confirm = async () => {
     setState('saving');
     try {
-      const res = await api.confirmCall(call.id);
+      const res = await asPerson(call.person?.id, () => api.confirmCall(call.id));
       setState('learning');
       await api.improve();
       await refresh();
@@ -868,7 +938,7 @@ function CallCard({ call, refresh, bot }: { call: Call } & ChatProps) {
   );
 }
 
-function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) {
+function DraftCard({ a, refresh, person }: { a: Action; refresh: () => Promise<void>; person?: string }) {
   const [checked, setChecked] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [err, setErr] = useState('');
@@ -877,7 +947,7 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
     setBusy(true);
     setErr('');
     try {
-      await api.approve(a.id, checked);
+      await asPerson(person, () => api.approve(a.id, checked));
       await refresh();
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : 'Approve failed.');
@@ -887,7 +957,7 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
     }
   };
   const reject = async () => {
-    await api.reject(a.id, 'Declined');
+    await asPerson(person, () => api.reject(a.id, 'Declined'));
     await refresh();
   };
   const label =
@@ -912,7 +982,10 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
         <strong>{a.title}</strong>
         <span className={`state ${a.status}`}>{label}</span>
       </div>
-      <p className="muted small">To {a.recipient}</p>
+      <p className="muted small">
+        To {a.recipient}
+        {a.person?.name && person ? ` · ${a.person.name}'s record` : ''}
+      </p>
       <blockquote>{a.body}</blockquote>
       {a.kind === 'patient_reminder' && a.schedule_text && (
         <p className="small">

@@ -220,12 +220,12 @@ def schedule(action: dict[str, Any]) -> dict[str, Any]:
     """Called on approve. Future send_at -> a scheduled row; otherwise send now."""
     send_at = action.get("send_at")
     if not send_at or datetime.fromisoformat(send_at) <= datetime.now(timezone.utc) + timedelta(seconds=5):
-        return whatsapp.send(action["body"], to_label=whatsapp.patient_label())
+        return whatsapp.send(action["body"], whatsapp.patient_number(), to_label=whatsapp.patient_label())
     with db.tx() as c:
         cur = c.execute(
             "INSERT INTO scheduled_messages (circle_id, action_id, channel, to_label, to_number, body, send_at, status, created_at)"
             " VALUES (?,?,?,?,?,?,?, 'scheduled', ?)",
-            [config.CIRCLE_ID, action["id"], "whatsapp", whatsapp.patient_label(), config.RUTH_WHATSAPP_TO or None, action["body"], send_at, db.now()],
+            [config.CIRCLE_ID, action["id"], "whatsapp", whatsapp.patient_label(), whatsapp.patient_number(), action["body"], send_at, db.now()],
         )
         sid = cur.lastrowid
     return {"channel": "whatsapp", "to": whatsapp.patient_label(), "body": action["body"], "status": "scheduled",
@@ -312,7 +312,7 @@ def queue_next(schedule_id: int, after: datetime | None = None) -> str | None:
     with db.tx() as c:
         c.execute("INSERT INTO scheduled_messages (circle_id, action_id, channel, to_label, to_number, body, send_at, status, "
                   "schedule_id, created_at) VALUES (?,?,?,?,?,?,?, 'scheduled', ?, ?)",
-                  [config.CIRCLE_ID, s["action_id"], "whatsapp", whatsapp.patient_label(), config.RUTH_WHATSAPP_TO or None,
+                  [config.CIRCLE_ID, s["action_id"], "whatsapp", whatsapp.patient_label(), whatsapp.patient_number(),
                    s["body"], send_at, schedule_id, db.now()])
         c.execute("UPDATE schedules SET next_at=? WHERE id=?", [send_at, schedule_id])
     return send_at
@@ -374,10 +374,21 @@ def list_scheduled() -> list[dict[str, Any]]:
     return rs
 
 
+def run_due_everyone() -> list[dict[str, Any]]:
+    """Every person's due messages: each person's reminders live in their own record."""
+    from . import persons
+
+    done = []
+    for pid in persons.ids():
+        with persons.using(pid):
+            done += run_due()
+    return done
+
+
 async def loop(every: float = 10.0) -> None:
     while True:
         try:
-            await asyncio.to_thread(run_due)
+            await asyncio.to_thread(run_due_everyone)
         except Exception as e:  # keep the loop alive
             log.warning("reminder loop: %s", e)
         await asyncio.sleep(every)

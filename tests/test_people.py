@@ -130,30 +130,3 @@ def test_load_sample_brings_ruth_back():
     home = c.get("/api/home").json()
     assert len(home["needs_you"]) == 5 and len(home["other_items"]) == 1
 
-
-def test_a_different_person_never_replaces_the_one_cared_for(monkeypatch):
-    """'Add a new patient, Arnav Nepal' must not rename John Doe; a spelling fix still may."""
-    from app import people
-    from app.main import app
-    from fastapi.testclient import TestClient
-
-    c = TestClient(app)
-    c.post("/api/reset", json={"mode": "blank"})
-    c.post("/api/people/changes", json={"ops": [{"op": "set_person", "patient": "John Doe"}]})
-    monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person", "patient": "Arnav Nepal", "conditions": "schizophrenia"},
-                                                          {"op": "upsert_contact", "name": "Dr. Bob Smith", "role": "psychiatrist"}], "test"))
-    p = people.propose("add a new patient, arnav nepal, schizophrenia, his psychiatrist is Dr. Bob Smith")
-    assert p["changes"] == [] and "one person at a time" in p["notice"] and "John Doe" in p["notice"]
-    assert people.profile()["patient"] == "John Doe" and not db.rows("SELECT * FROM proposals")
-    monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person", "patient": "Jon Doe"}], "test"))
-    assert people.propose("fix his name, Jon Doe")["changes"]  # close spelling: allowed, still confirmed by the user
-    monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person", "patient": "Arnav Nepal"}], "test"))
-    assert people.propose("John's name is actually Arnav Nepal")["changes"]  # said outright: allowed
-    monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person", "name": "Arnav Nepal"}], "test"))
-    assert people.propose("add a new patient arnav nepal")["notice"]  # the name in the name field counts too
-    monkeypatch.setattr(people, "extract", lambda text: ([{"op": "set_person"}], "test"))
-    p = people.propose("add a new patient Ramesh Reddy, age 45, diabetes")  # Claude left the name out
-    assert p["notice"] and p["changes"] == []
-    assert people.propose("John got a flu shot")["changes"] == []  # an empty change is dropped, never "saved"
-    people.flush()
-    seeder.seed(with_memory=False)  # leave the sample data for the tests after this one

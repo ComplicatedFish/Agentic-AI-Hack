@@ -124,7 +124,7 @@ def draft(kind: str, open_item_id: int | None = None, request: str | None = None
             "title": title if schedule else (f"WhatsApp reminder for {who}, {parsed['send_at_local']}" if parsed
                                              else f"WhatsApp reminder for {who}"),
             "recipient": f"{whatsapp.patient_label()} (WhatsApp)",
-            "recipient_number": config.RUTH_WHATSAPP_TO or None,
+            "recipient_number": whatsapp.patient_number(),
             "body": parsed["body"] if parsed else whatsapp.patient_reminder_body(),
             "numbers": [],
             "evidence": [request] if request else [],

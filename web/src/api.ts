@@ -37,6 +37,8 @@ export interface Member {
 
 export interface Home {
   today: string;
+  person: PersonInfo; // the person open
+  persons: PersonInfo[]; // everyone you care for
   circle: { patient?: string; preferred_name?: string; owner?: string; owner_relation?: string; insurer?: string; kind?: string | null };
   members: Member[];
   needs_you: OpenItem[];
@@ -60,6 +62,7 @@ export interface Source {
 }
 
 export interface Answer {
+  person?: PersonInfo; // whose record this is in
   id: number;
   question: string;
   text: string;
@@ -88,6 +91,7 @@ export interface NumberView {
 }
 
 export interface Action {
+  person?: PersonInfo; // whose record this is in
   id: number;
   kind: 'refax_request' | 'patient_reminder';
   title: string;
@@ -108,8 +112,8 @@ export interface Action {
 }
 
 export interface Clarify {
-  clarify: string; // a question back before anything is drafted
-  request: string;
+  clarify: string; // a question back before anything is drafted, or "who is this about?"
+  request?: string;
 }
 
 export interface Schedule {
@@ -143,6 +147,7 @@ export interface CardFact {
 }
 
 export interface Call {
+  person?: PersonInfo; // whose record this is in
   id: number;
   contact: string;
   text: string;
@@ -185,6 +190,9 @@ export interface ProposedChange extends Op {
 
 export interface Proposal {
   notice?: string; // nothing proposed, and why
+  person?: PersonInfo; // whose record the proposal is in
+  new_person?: string; // saving it adds this person, with a record of their own
+  reminder?: string; // (client side) a reminder to draft for them once saved
   id: number;
   text: string;
   changes: ProposedChange[];
@@ -193,6 +201,7 @@ export interface Proposal {
 }
 
 export interface ChangeResult {
+  person?: PersonInfo; // whose record this is in
   changes: { kind: string; text: string; change_id?: number }[];
   errors: { index: number; error: string }[];
 }
@@ -242,7 +251,7 @@ export interface Contact {
 
 export interface People {
   today: string;
-  person: { patient: string; preferred_name: string; dob: string; conditions: string; owner: string; owner_relation: string; insurer: string; first: string; kind: string };
+  person: { patient: string; preferred_name: string; dob: string; conditions: string; owner: string; owner_relation: string; insurer: string; whatsapp: string; first: string; kind: string };
   members: { id: string; name: string; relation: string | null; role: string | null; phone: string | null }[];
   contacts: Contact[];
   medications: Med[];
@@ -269,10 +278,31 @@ export class ApiError extends Error {
   }
 }
 
+// Which person's record a request works on. The app sets the open person; a chat card made for someone
+// else wraps its calls in asPerson(theirId, ...). The header is read before call() first awaits.
+let openPerson: string | undefined;
+let override: string | undefined;
+export function setOpenPerson(id: string | undefined) {
+  openPerson = id;
+}
+export function asPerson<T>(id: string | undefined, f: () => Promise<T>): Promise<T> {
+  const prev = override;
+  override = id;
+  try {
+    return f();
+  } finally {
+    override = prev;
+  }
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const who = override ?? openPerson;
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (who) headers['X-CareLoop-Person'] = who;
   const res = await fetch(path, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => null);
@@ -283,14 +313,45 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+export interface PersonInfo {
+  id: string;
+  name: string;
+  first: string;
+  preferred_name: string;
+  conditions: string;
+  dob: string;
+  kind: string;
+  whatsapp: string;
+  active?: boolean;
+}
+
+
 export const api = {
-  home: () => call<Home>('GET', '/api/home'),
+  // Home follows the person open on the server (so voice mode and other tabs agree): no header.
+  home: () => asPerson('', () => call<Home>('GET', '/api/home')),
+  persons: () => call<PersonInfo[]>('GET', '/api/persons'),
+  // These change who's open; the next request must already be for the new person.
+  addPerson: async (name: string) => {
+    const r = await call<PersonInfo>('POST', '/api/persons', { name });
+    setOpenPerson(r.id);
+    return r;
+  },
+  openPerson: async (id: string) => {
+    const r = await call<PersonInfo>('POST', `/api/persons/${id}/open`);
+    setOpenPerson(id);
+    return r;
+  },
+  removePerson: async (id: string) => {
+    const r = await call<{ ok: boolean; open: string }>('DELETE', `/api/persons/${id}`);
+    setOpenPerson(r.open);
+    return r;
+  },
   item: (id: number) => call<ItemDetail>('GET', `/api/open-items/${id}`),
   itemDone: (id: number) => call<{ ok: boolean }>('POST', `/api/open-items/${id}/done`),
-  ask: (question: string, about?: 'build') => call<Answer>('POST', '/api/ask', { question, about }),
+  ask: (question: string, about?: 'build') => call<Answer | Clarify>('POST', '/api/ask', { question, about }),
   why: (id: number) => call<Why>('GET', `/api/answers/${id}/why`),
   improve: () => call<{ backend: string }>('POST', '/api/memory/improve'),
-  logCall: (contact: string, text: string) => call<Call>('POST', '/api/calls', { contact, text }),
+  logCall: (contact: string, text: string) => call<Call | Clarify>('POST', '/api/calls', { contact, text }),
   confirmCall: (id: number) => call<{ call: Call; changes: Change[] }>('POST', `/api/calls/${id}/confirm`, {}),
   actions: (status?: string) => call<Action[]>('GET', `/api/actions${status ? `?status=${status}` : ''}`),
   draft: (kind: Action['kind'], open_item_id?: number, request?: string) =>
