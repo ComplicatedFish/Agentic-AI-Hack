@@ -5,7 +5,8 @@ import re
 
 from . import config, llm
 
-SCOPE_REPLY = "I can't advise on that. Want me to draft a question for Dr. Lee's office?"
+SCOPE_REPLY = "I can't advise on that. Want me to draft a question for Dr. Lee's office?"  # sample circle
+SCOPE_REPLY_OWN = "I can't advise on that. That's a question for the doctor or pharmacist."
 
 CLINICAL = re.compile(
     r"\b(dose|dosage|dosing|half (a|of) (a |her |the )?(pill|tablet)|cut (the |her )?(pill|tablet)|split (the |her )?(pill|tablet)|"

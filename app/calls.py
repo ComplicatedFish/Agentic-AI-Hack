@@ -120,13 +120,28 @@ def _present(call: dict[str, Any]) -> dict[str, Any]:
     call = dict(call)
     call["extracted"] = db.unj(call["extracted"], {})
     call["card"] = confirm_card(call["extracted"]) if call["status"] == "pending" else call["extracted"].get("card", [])
+    from . import people
+
+    call["updates"] = people.preview(call["extracted"].get("updates", []))
     return call
 
 
+def _sample_story() -> bool:
+    """The Summit Blue extractor only fits the sample data; your own data uses people.extract."""
+    return db.one("SELECT 1 AS x FROM facts WHERE subject=? LIMIT 1", [APPEALS]) is not None
+
+
 def log_call(contact: str, text: str) -> dict[str, Any]:
+    from . import people
+
     contact = (contact or "Call").strip()[:120]
     text = text.strip()[:2000]
-    extracted, extractor = extract(text)
+    if _sample_story():
+        extracted, extractor = extract(text)
+    else:
+        extracted = {"rep": None, "ref": None, "promises": [], "facts": []}
+        ops, extractor = people.extract(f"Call with {contact}: {text}")
+        extracted["updates"] = [o for o in ops if o.get("op") != "add_note"]  # the call itself is remembered
     extracted["extractor"] = extractor
     with db.tx() as c:
         cur = c.execute("INSERT INTO calls (circle_id, contact, text, extracted, status, created_at) VALUES (?,?,?,?, 'pending', ?)",
@@ -178,6 +193,12 @@ def confirm(call_id: int, accept: list[int] | None = None) -> dict[str, Any]:
     with db.tx() as c:
         c.execute("UPDATE calls SET status='confirmed', confirmed_at=?, cognee_data_id=?, extracted=? WHERE id=?",
                   [db.now(), data_id, db.j(extracted), call_id])
+    if extracted.get("updates"):
+        from . import people
+
+        res = people.apply(extracted["updates"], f"call {call_id}", label)
+        changes += [c for c in res["changes"] if c["kind"] not in ("opened", "resolved")]
+        changes += [{"kind": "note", "text": e["error"]} for e in res["errors"]]
     result = rules.run()
     for key in result["resolved"]:
         item = db.one("SELECT title FROM open_items WHERE dedupe_key=?", [key])

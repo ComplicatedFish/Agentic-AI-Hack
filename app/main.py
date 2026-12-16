@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, ask, calls, config, db, facts, memory, reminders, rules, whatsapp
+from . import actions, ask, calls, config, db, facts, memory, people, reminders, rules, whatsapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("careloop")
@@ -74,6 +74,19 @@ class RecallIn(BaseModel):
     query: str = Field(min_length=1, max_length=500)
 
 
+class ChangesIn(BaseModel):
+    ops: list[dict] = Field(min_length=1, max_length=50)
+    source: str = Field(default="form", pattern="^(form|onboarding)$")
+
+
+class ProposeIn(BaseModel):
+    text: str = Field(min_length=2, max_length=2000)
+
+
+class ResetIn(BaseModel):
+    mode: str = Field(pattern="^(blank|sample)$")
+
+
 # ---------------------------------------------------------------- home
 def _promise_view(p: dict) -> dict:
     return {"id": p["id"], "who": p["made_by"], "what": p["what"], "due": p["due"], "ref": p["ref"],
@@ -84,7 +97,7 @@ def _promise_view(p: dict) -> dict:
 def home():
     items = rules.open_items()
     circle = db.one("SELECT * FROM circles WHERE id=?", [config.CIRCLE_ID]) or {}
-    meds = db.rows("SELECT * FROM medications WHERE circle_id=? AND status='active'", [config.CIRCLE_ID])
+    meds = rules._meds()
     appeals = db.rows("SELECT * FROM appeals WHERE circle_id=? AND status='not_filed'", [config.CIRCLE_ID])
     coming = [{"kind": "runout", "title": f"{m['name'].capitalize()} runs out {rules.fmt(rules.runout(m))}",
                "date": rules.runout(m).isoformat(), "days": (rules.runout(m) - config.TODAY).days,
@@ -203,7 +216,10 @@ def get_actions(status: str | None = None):
 
 @app.post("/api/actions")
 def post_action(body: ActionIn):
-    return actions.draft(body.kind, body.open_item_id, body.request)
+    try:
+        return actions.draft(body.kind, body.open_item_id, body.request)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
 
 
 @app.post("/api/actions/{action_id}/approve")
@@ -301,12 +317,57 @@ async def twilio_webhook(request: Request):
     return Response("<Response></Response>", media_type="application/xml")
 
 
+# ---------------------------------------------------------------- people and your own data
+@app.get("/api/people")
+def get_people():
+    return people.view()
+
+
+@app.post("/api/people/changes")
+def post_people_changes(body: ChangesIn):
+    for op in body.ops:
+        if op.get("op") not in people.OPS:
+            raise HTTPException(422, f"Unknown change {op.get('op')!r}")
+    res = people.apply(body.ops, body.source)
+    if res["errors"] and not res["changes"]:
+        raise HTTPException(422, "; ".join(e["error"] for e in res["errors"]))
+    return res
+
+
+@app.post("/api/updates/propose")
+def post_propose(body: ProposeIn):
+    """A chat message that tells CareLoop something: the changes it would make, for confirmation."""
+    return people.propose(body.text)
+
+
+@app.post("/api/updates/{proposal_id}/confirm")
+def post_confirm_update(proposal_id: int, body: ConfirmIn | None = None):
+    try:
+        return people.confirm(proposal_id, body.accept if body else None)
+    except KeyError:
+        raise HTTPException(404, "No such update")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/updates/{proposal_id}/discard")
+def post_discard_update(proposal_id: int):
+    people.discard(proposal_id)
+    return {"ok": True}
+
+
+@app.post("/api/reset")
+def post_reset(body: ResetIn):
+    """Start blank (your own data) or reload the sample. Clears the record and its Cognee memory."""
+    return people.reset_blank() if body.mode == "blank" else people.reset_sample()
+
+
 # ---------------------------------------------------------------- voice mode
 @app.get("/api/voice/context")
 def voice_context():
     """The record voice mode starts from: open items, promises, coming up, fax facts and conflicts."""
     h = home()
-    lines = [f"Today is {rules.fmt(config.TODAY)}, {config.TODAY.year}. Patient: Ruth Alvarez (Mom)."]
+    lines = [f"Today is {rules.fmt(config.TODAY)}, {config.TODAY.year}. Patient: {people.who_line()}."]
     lines.append("Open items (from the rules engine):")
     lines += [f"- [{i['severity']}] {i['title']}" for i in h["needs_you"] + h["other_items"]] or ["- none"]
     lines.append("Waiting on others:")
@@ -319,8 +380,8 @@ def voice_context():
     for c in facts.conflicts():
         vals = " vs ".join(f"{facts.pretty_phone(f['value'])} ({f['source_label']})" for f in c["facts"])
         lines.append(f"CONFLICT, do not pick one: {facts.PREDICATE_NAMES.get(c['predicate'], c['predicate'])} for "
-                     f"{facts.SUBJECT_NAMES.get(c['subject'], c['subject'])}: {vals}")
-    lines.append(f"Drafts waiting for Maya's approval: {h['pending_actions']}")
+                     f"{facts.subject_name(c['subject'])}: {vals}")
+    lines.append(f"Drafts waiting for {people.profile()['owner_first']}'s approval: {h['pending_actions']}")
     return {"text": "\n".join(lines)}
 
 

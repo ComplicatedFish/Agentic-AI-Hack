@@ -92,7 +92,13 @@ class CogneeMemory:
 
     def recall(self, question: str, datasets: list[str]) -> list[dict[str, Any]]:
         async def go():
-            return await self.cognee.recall(question, datasets=datasets, include_references=True)
+            # Cognee raises DatasetNotFoundError for a name that was never created (a fresh start with,
+            # say, no insurance data yet), so recall only over datasets that exist.
+            have = {ds.name for ds in await self.cognee.datasets.list_datasets()}
+            names = [d for d in datasets if d in have]
+            if not names:
+                return []
+            return await self.cognee.recall(question, datasets=names, include_references=True)
 
         results = _run(go())
         out, dropped = [], 0
@@ -127,7 +133,15 @@ class CogneeMemory:
             if ds_id:
                 await self.cognee.datasets.empty_dataset(ds_id)
 
-        _run(go())
+        try:
+            _run(go())
+        except Exception as e:
+            # Cognee deletes a dataset once it is empty. If it went away between the lookup and the
+            # empty (another empty got there first), it is as empty as it gets.
+            if type(e).__name__ != "DatasetNotFoundError":
+                raise
+            _log("empty_dataset", dataset, {"note": "already gone"})
+            return
         _log("empty_dataset", dataset, {})
 
     def improve(self, dataset: str) -> dict[str, Any]:
@@ -278,7 +292,7 @@ def render_fact_graph() -> str:
         fill = {"src": "#eef2ff", "sub": "#18181b", "val": "#fff"}[kind]
         text = {"src": "#3730a3", "sub": "#fff", "val": "#18181b"}[kind]
         stroke = "#b91c1c" if kind == "val" and label in conflict_vals else "#d4d4d8"
-        shown = F.SUBJECT_NAMES.get(label, label) if kind == "sub" else (F.pretty_phone(label) if label.startswith("+") else label)
+        shown = F.subject_name(label) if kind == "sub" else (F.pretty_phone(label) if label.startswith("+") else label)
         w = max(120, 7.4 * len(shown) + 24)
         parts.append(f'<rect x="{x - w / 2}" y="{y - 18}" width="{w}" height="36" rx="18" fill="{fill}" stroke="{stroke}" stroke-width="2"/>')
         parts.append(f'<text x="{x}" y="{y + 4}" text-anchor="middle" fill="{text}">{html.escape(shown)}</text>')

@@ -1,14 +1,14 @@
 # What the confirm step would have produced for the seed files. Seed only; not in Cognee.
-circle: {id: c_demo, patient: Ruth Alvarez, preferred_name: Mom, owner: Maya}
+circle: {id: c_demo, patient: Ruth Alvarez, preferred_name: Mom, owner: Maya, owner_relation: daughter, insurer: Summit Blue}
 members:
   - {id: m_maya, name: Maya, role: owner, relation: daughter}
   - {id: m_daniel, name: Daniel, role: admin, relation: son}
   - {id: m_grace, name: Grace, role: aide, relation: aide}
 contacts:
-  - {id: ct_lee, name: "Dr. Lee's office, Northbrook Cardiology", fax: "+15035550110", phone: "+15035550111"}
-  - {id: "org:summit-blue:partd-cd-appeals", name: "Summit Blue Part D Coverage Determinations and Appeals"}
-  - {id: ct_esi, name: "Express Scripts"}
-  - {id: ct_pharmacy, name: "Northbrook Pharmacy"}
+  - {id: ct_lee, name: "Dr. Lee's office, Northbrook Cardiology", fax: "+15035550110", phone: "+15035550111", role: doctor}
+  - {id: "org:summit-blue:partd-cd-appeals", name: "Summit Blue Part D Coverage Determinations and Appeals", role: insurer}
+  - {id: ct_esi, name: "Express Scripts", role: pharmacy benefit manager}
+  - {id: ct_pharmacy, name: "Northbrook Pharmacy", role: pharmacy}
 medications:
   - {id: med_apixaban, name: apixaban 5 mg, last_fill: 2026-11-19, days_supply: 30, refills: 2, pharmacy: Northbrook Pharmacy, source: med_schedule.md}
 appeals:

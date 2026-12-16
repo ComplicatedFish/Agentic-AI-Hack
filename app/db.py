@@ -1,4 +1,4 @@
-"""SQLite storage: one file, one circle (c_demo). circle_id is kept so it ports to Postgres later."""
+"""SQLite storage: one file, one circle (c_demo), sample or your own data. circle_id is kept so it ports to Postgres later."""
 from __future__ import annotations
 
 import json
@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, circl
 CREATE TABLE IF NOT EXISTS scheduled_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, action_id INTEGER,
   channel TEXT, to_label TEXT, to_number TEXT, body TEXT, send_at TEXT, status TEXT DEFAULT 'scheduled', sid TEXT, error TEXT,
   created_at TEXT, sent_at TEXT);
+CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, source TEXT, source_label TEXT,
+  op TEXT, entity TEXT, summary TEXT, before TEXT, after TEXT, memory TEXT DEFAULT '[]', memory_status TEXT DEFAULT 'pending',
+  memory_error TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS cards (entity TEXT PRIMARY KEY, circle_id TEXT, dataset TEXT, data_id TEXT, text TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, title TEXT, text TEXT, dataset TEXT,
+  source TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, circle_id TEXT, text TEXT, ops TEXT, extractor TEXT,
+  status TEXT DEFAULT 'pending', result TEXT, created_at TEXT, decided_at TEXT);
 CREATE TABLE IF NOT EXISTS memory_log (id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT, dataset TEXT, detail TEXT, created_at TEXT);
 """
 
@@ -70,7 +78,9 @@ def tx() -> Iterator[sqlite3.Connection]:
 
 
 # Columns added after the first release; ALTER them into databases made before.
-MIGRATIONS = [("actions", "send_at", "TEXT")]
+MIGRATIONS = [("actions", "send_at", "TEXT"), ("circles", "insurer", "TEXT"), ("circles", "owner_relation", "TEXT"),
+              ("circles", "kind", "TEXT"), ("contacts", "role", "TEXT"),
+              ("circles", "dob", "TEXT"), ("circles", "conditions", "TEXT"), ("members", "phone", "TEXT")]
 
 
 def init() -> None:

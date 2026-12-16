@@ -45,6 +45,17 @@ Type or say **"Remind Mom at 7pm to take her evening pills"**. Haiku writes the 
 - `WHATSAPP_DETAIL=detailed` (the demo setting) allows medicine names. `minimal` restores the spec's rule: no drug, doctor or condition names on WhatsApp.
 - Times are in `CARELOOP_TZ` and use the real clock, not `CARELOOP_TODAY`.
 
+## Your own data
+
+The ••• menu has **Start blank (your own data)** and **Load sample data**. Both clear the record and empty the circle's Cognee datasets (the build checkpoint stays). Starting blank walks you through who you care for, then opens the **People** tab.
+
+- **People** holds the person, medicines (with runout dates), contacts (phone and fax history), prior auths and appeals, promises, the care circle and pasted notes. Everything is editable there.
+- **Tell the chat what changed.** A statement such as *"Grandma's metoprolol was refilled today at Walgreens, 90 day supply"* gets a confirm card from `claude-haiku-5-5` that lists each change and what it replaces. Questions still go to the ask agent. A logged call on your own data goes through the same extractor.
+- **What changed** (People tab) logs every change from the form, the chat or a call, plus the open items the rules opened or closed. Each entry shows its memory update: the old Cognee card forgotten and the new one remembered. That runs on a background worker (`app/people.py`), so the entry shows "Updating memory" for the few seconds Cognee takes. **In memory now** lists the cards the chat answers from.
+- Restart the server (`scripts/restart.sh`) and ask again to see that the answer comes from memory, not from the old session.
+
+Dates still use `CARELOOP_TODAY` (default Dec 15, 2026). Set it to today's date when you test with real dates.
+
 ## The 3-minute demo
 
 1. `./run.sh --seed`: three sources go into three Cognee datasets and the facts go into SQLite. Then run `scripts/restart.sh`: a fresh process with an empty context.

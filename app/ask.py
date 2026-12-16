@@ -14,7 +14,7 @@ import logging
 import re
 from typing import Any
 
-from . import config, db, facts, llm, memory, rules, scope
+from . import config, db, facts, llm, memory, people, rules, scope
 
 log = logging.getLogger("careloop.ask")
 
@@ -25,7 +25,7 @@ DATASET_LABELS = {
     "careloop_checkpoints": "CareLoop build decision",
 }
 
-SYSTEM = """You are CareLoop, a memory assistant for a family caring for Ruth Alvarez (78, "Mom").
+SYSTEM = """You are CareLoop, a memory assistant for a family caring for {who}.
 You help with medicine logistics only: refills, prior authorizations, appeals, fax numbers, calls,
 promises, deadlines and reminders. Never give clinical advice.
 
@@ -208,7 +208,7 @@ def _claude_answer(turn: Turn, recalled: list[dict[str, Any]]) -> str | None:
     first = (f"Question: {turn.question}\n\nCareLoop memory (cognee.recall) returned these passages:\n"
              f"{json.dumps(recalled, indent=1)}")
     messages: list[dict[str, Any]] = [{"role": "user", "content": first}]
-    system = BUILD_SYSTEM if turn.about == "build" else SYSTEM
+    system = BUILD_SYSTEM if turn.about == "build" else SYSTEM.replace("{who}", people.who_line())
     tools = TOOLS[:1] if turn.about == "build" else TOOLS
     c = llm.client()
     for _ in range(6):
@@ -389,7 +389,8 @@ def ask(question: str, about: str | None = None) -> dict[str, Any]:
         about = "build"
     clinical, how = scope.is_clinical(question) if about != "build" else (False, "")
     if clinical:
-        text, srcs, turn, engine = scope.SCOPE_REPLY, [], Turn(question, about), f"scope:{how}"
+        reply = scope.SCOPE_REPLY if people.profile()["kind"] == "sample" else scope.SCOPE_REPLY_OWN
+        text, srcs, turn, engine = reply, [], Turn(question, about), f"scope:{how}"
     else:
         turn = Turn(question, about)
         text, srcs, engine = _answer_from_memory(turn)
@@ -418,7 +419,7 @@ def why(answer_id: int) -> dict[str, Any]:
     for c in facts.conflicts():
         if not subjects or c["subject"] in subjects:
             conflicts.append({
-                "subject": facts.SUBJECT_NAMES.get(c["subject"], c["subject"]),
+                "subject": facts.subject_name(c["subject"]),
                 "predicate": facts.PREDICATE_NAMES.get(c["predicate"], c["predicate"]),
                 "values": [{"value": facts.pretty_phone(f["value"]), "source": f["source_label"],
                             "date": rules.fmt(rules.d(f["observed"])), "fact_id": f["id"]} for f in c["facts"]],

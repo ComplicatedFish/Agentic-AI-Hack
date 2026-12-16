@@ -77,6 +77,9 @@ def draft(kind: str, open_item_id: int | None = None, request: str | None = None
     send_at = None
     if kind == "refax_request":
         lee = db.one("SELECT * FROM contacts WHERE id='ct_lee'")
+        if not lee or not facts.current(subject=APPEALS, predicate="fax_number"):
+            raise ValueError("The re-fax letter is written for the sample data (Dr. Lee and Summit Blue). "
+                             "Load the sample data to try it.")
         fax = _letter_fax()
         due = _appeal_due()
         due_txt = rules.fmt(date.fromisoformat(due)) if due else "the appeal deadline"
@@ -101,10 +104,11 @@ def draft(kind: str, open_item_id: int | None = None, request: str | None = None
         parsed = reminders.parse_request(request) if request else None
         send_at = parsed["send_at"] if parsed else None
         row = {
-            "title": f"WhatsApp reminder for Ruth, {parsed['send_at_local']}" if parsed else "WhatsApp reminder for Ruth",
-            "recipient": "Ruth (WhatsApp)",
+            "title": f"WhatsApp reminder for {whatsapp.patient_label()}, {parsed['send_at_local']}" if parsed
+                     else f"WhatsApp reminder for {whatsapp.patient_label()}",
+            "recipient": f"{whatsapp.patient_label()} (WhatsApp)",
             "recipient_number": config.RUTH_WHATSAPP_TO or None,
-            "body": parsed["body"] if parsed else whatsapp.PATIENT_REMINDER_BODY,
+            "body": parsed["body"] if parsed else whatsapp.patient_reminder_body(),
             "numbers": [],
             "evidence": [request] if request else [],
         }
@@ -185,7 +189,7 @@ def approve(action_id: int, checked_numbers: bool, by: str = "Maya") -> dict[str
             if delivery.get("send_at") else reminders.now().isoformat(timespec="minutes")[:16]
         with db.tx() as c:
             c.execute("INSERT INTO reminders (circle_id, text, due, who, source, created_at) VALUES (?,?,?,?,?,?)",
-                      [config.CIRCLE_ID, f"WhatsApp to Ruth: \"{a['body']}\" ({label})", due, "Ruth", f"action {a['id']}", db.now()])
+                      [config.CIRCLE_ID, f"WhatsApp to {whatsapp.patient_label()}: \"{a['body']}\" ({label})", due, whatsapp.patient_label(), f"action {a['id']}", db.now()])
     with db.tx() as c:
         c.execute("UPDATE actions SET status='approved', checked_numbers=?, decided_by=?, decided_at=?, files=?, delivery=? WHERE id=?",
                   [int(bool(checked_numbers)), by, db.now(), db.j(files), db.j(delivery), action_id])

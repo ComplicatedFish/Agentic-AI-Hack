@@ -6,7 +6,24 @@ from typing import Any
 
 from . import config, db
 
-PATIENT_REMINDER_BODY = "Hi Ruth, Maya has a reminder for you."
+PATIENT_REMINDER_BODY = "Hi Ruth, Maya has a reminder for you."  # the sample circle's nudge
+
+
+def patient_reminder_body() -> str:
+    """The standard nudge with the circle's names: 'Hi Ruth, Maya has a reminder for you.'"""
+    from . import people
+
+    p = people.profile()
+    hi = f"Hi {p['first']}," if p["patient"] or p["preferred_name"] else "Hi,"
+    who = p["owner_first"] if p["owner"] else "your family"
+    return f"{hi} {who} has a reminder for you."
+
+
+def patient_label() -> str:
+    from . import people
+
+    p = people.profile()
+    return p["first"] if (p["patient"] or p["preferred_name"]) else "Patient"
 FORBIDDEN = ["apixaban", "eliquis", "lee", "cardio", "pharmacy", "prior auth", "appeal", "summit", "blood", "mg", "pill", "refill"]
 
 

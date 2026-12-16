@@ -32,13 +32,15 @@ def runout(med: dict[str, Any]) -> date:
 
 
 def _meds() -> list[dict[str, Any]]:
-    return db.rows("SELECT * FROM medications WHERE circle_id=? AND status='active'", [config.CIRCLE_ID])
+    """Active medicines with a fill date and supply (the ones a runout date can be worked out for)."""
+    return db.rows("SELECT * FROM medications WHERE circle_id=? AND status='active' AND last_fill IS NOT NULL "
+                   "AND last_fill != '' AND days_supply > 0", [config.CIRCLE_ID])
 
 
 def rule_fact_conflict(today: date) -> dict[str, dict]:
     out = {}
     for c in facts.conflicts():
-        names = facts.SUBJECT_NAMES.get(c["subject"], c["subject"])
+        names = facts.subject_name(c["subject"])
         vals = [facts.pretty_phone(f["value"]) for f in c["facts"]]
         related = [f for f in facts.current(subject=c["subject"]) if f["predicate"] != c["predicate"]]
         out[f"fact_conflict:{c['subject']}:{c['predicate']}"] = {
@@ -107,10 +109,11 @@ def rule_appeal_deadline(today: date) -> dict[str, dict]:
         left = (dl - today).days
         if left <= APPEAL_WARN_DAYS:
             med = db.one("SELECT name FROM medications WHERE id=?", [a["med_id"]])
+            circle = db.one("SELECT insurer FROM circles WHERE id=?", [config.CIRCLE_ID]) or {}
             out[f"appeal_deadline:{a['id']}"] = {
                 "kind": "appeal_deadline",
                 "severity": "urgent",
-                "title": f"Appeal for {med['name'] if med else a['med_id']} must reach Summit Blue by {fmt(dl)} ({left} days)",
+                "title": f"Appeal for {med['name'] if med else a['med_id']} must reach {circle.get('insurer') or 'the insurer'} by {fmt(dl)} ({left} days)",
                 "due": dl.isoformat(),
                 "rule_inputs": {"deadline": dl.isoformat(), "days_left": left, "warn_at": APPEAL_WARN_DAYS, "source": a["source"]},
                 "evidence": [a["source"]],
@@ -122,7 +125,7 @@ def rule_deadline_collision(today: date) -> dict[str, dict]:
     out = {}
     for a in db.rows("SELECT * FROM appeals WHERE circle_id=? AND status IN ('not_filed','filed')", [config.CIRCLE_ID]):
         m = db.one("SELECT * FROM medications WHERE id=?", [a["med_id"]])
-        if not m:
+        if not m or not m["last_fill"] or not m["days_supply"]:
             continue
         base = d(a["filed_at"]) if a["filed_at"] else today
         expected = base + timedelta(days=DECISION_DAYS)

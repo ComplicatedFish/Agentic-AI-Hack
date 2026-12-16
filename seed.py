@@ -19,12 +19,15 @@ def load_yaml() -> dict:
 def seed_sql(y: dict) -> None:
     c_ = y["circle"]
     with db.tx() as c:
-        c.execute("INSERT OR REPLACE INTO circles VALUES (?,?,?,?)", [c_["id"], c_["patient"], c_["preferred_name"], c_["owner"]])
+        c.execute("INSERT OR REPLACE INTO circles (id, patient, preferred_name, owner, owner_relation, insurer, kind)"
+                  " VALUES (?,?,?,?,?,?, 'sample')",
+                  [c_["id"], c_["patient"], c_["preferred_name"], c_["owner"], c_.get("owner_relation"), c_.get("insurer")])
         for m in y.get("members", []):
             c.execute("INSERT OR REPLACE INTO members (id, circle_id, name, role, relation) VALUES (?,?,?,?,?)",
                       [m["id"], c_["id"], m["name"], m["role"], m["relation"]])
         for ct in y["contacts"]:
-            c.execute("INSERT OR REPLACE INTO contacts VALUES (?,?,?,?,?)", [ct["id"], c_["id"], ct["name"], ct.get("fax"), ct.get("phone")])
+            c.execute("INSERT OR REPLACE INTO contacts (id, circle_id, name, fax, phone, role) VALUES (?,?,?,?,?,?)",
+                      [ct["id"], c_["id"], ct["name"], ct.get("fax"), ct.get("phone"), ct.get("role")])
         for m in y["medications"]:
             c.execute("INSERT OR REPLACE INTO medications (id, circle_id, name, last_fill, days_supply, refills, pharmacy, source)"
                       " VALUES (?,?,?,?,?,?,?,?)",

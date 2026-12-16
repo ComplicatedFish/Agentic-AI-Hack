@@ -11,6 +11,7 @@ SUBJECT_NAMES = {
 }
 PREDICATE_NAMES = {
     "fax_number": "fax number",
+    "phone_number": "phone number",
     "pa_submitted_to_fax": "prior auth was faxed to",
 }
 
@@ -35,8 +36,16 @@ def to_e164(text: str) -> str:
 PHONE_RE = re.compile(r"(?:\+?1[-. ]?)?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}")
 
 
+def subject_name(subject: str) -> str:
+    """Known demo subjects by name; a contact id by the contact's name."""
+    if subject in SUBJECT_NAMES:
+        return SUBJECT_NAMES[subject]
+    ct = db.one("SELECT name FROM contacts WHERE id=?", [subject])
+    return ct["name"] if ct else subject
+
+
 def describe(f: dict[str, Any]) -> str:
-    subj = SUBJECT_NAMES.get(f["subject"], f["subject"])
+    subj = subject_name(f["subject"])
     val = pretty_phone(f["value"]) if f["value"].startswith("+") else f["value"]
     if f["predicate"] == "pa_submitted_to_fax":
         return f"The prior auth for {subj} was faxed to {val}"

@@ -30,14 +30,20 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEM = (
-    "You turn a caregiver's request into one WhatsApp reminder for Ruth Alvarez (78), sent by CareLoop "
-    "on behalf of her daughter Maya. Write the message to Ruth in plain, kind words, under 160 characters, "
-    "starting 'Hi Ruth,'. Include what to do, and say it's from Maya. Never add medical advice, doses or "
+def system_prompt() -> str:
+    from . import people
+
+    p = people.profile()
+    first, owner = p["first"], p["owner_first"] if p["owner"] else "their family"
+    rel = f"their {p['owner_relation']} " if p["owner_relation"] else ""
+    return (
+    f"You turn a caregiver's request into one WhatsApp reminder for {people.who_line()}, sent by CareLoop "
+    f"on behalf of {rel}{owner}. Write the message to {first} in plain, kind words, under 160 characters, "
+    f"starting 'Hi {first},'. Include what to do, and say it's from {owner}. Never add medical advice, doses or "
     "instructions that the request didn't contain. Work out the send time from the request and the current "
     "local time. If no time is given, use 2 minutes from now. 'Tonight' with no hour means 7 PM. "
     "If the time has already passed today, use tomorrow."
-)
+    )
 
 
 def now() -> datetime:
@@ -95,8 +101,12 @@ def _rule_message(text: str) -> str:
     what = re.sub(r"\b(she|he)\b", "you", what, flags=re.I)
     what = re.sub(r"\s+", " ", what).strip(" .,")
     if not what:
-        return whatsapp.PATIENT_REMINDER_BODY
-    return f"Hi Ruth, a reminder from Maya: {what}."
+        return whatsapp.patient_reminder_body()
+    from . import people
+
+    p = people.profile()
+    hi = f"Hi {p['first']}," if p["patient"] or p["preferred_name"] else "Hi,"
+    return f"{hi} a reminder from {p['owner_first'] if p['owner'] else 'your family'}: {what}."
 
 
 def parse_request(text: str) -> dict[str, Any]:
@@ -105,7 +115,7 @@ def parse_request(text: str) -> dict[str, Any]:
     ref = now()
     rule_when = parse_time(text, ref)
     body, when, engine = _rule_message(text), rule_when, "rules"
-    out = llm.json_call(config.FAST_MODEL, SYSTEM,
+    out = llm.json_call(config.FAST_MODEL, system_prompt(),
                         f"Current local time: {ref.strftime('%A %Y-%m-%dT%H:%M')} ({config.CARELOOP_TZ}).\nRequest: {text}",
                         SCHEMA, max_tokens=400)
     if out:
@@ -134,15 +144,15 @@ def schedule(action: dict[str, Any]) -> dict[str, Any]:
     """Called on approve. Future send_at -> a scheduled row; otherwise send now."""
     send_at = action.get("send_at")
     if not send_at or datetime.fromisoformat(send_at) <= datetime.now(timezone.utc) + timedelta(seconds=5):
-        return whatsapp.send(action["body"])
+        return whatsapp.send(action["body"], to_label=whatsapp.patient_label())
     with db.tx() as c:
         cur = c.execute(
             "INSERT INTO scheduled_messages (circle_id, action_id, channel, to_label, to_number, body, send_at, status, created_at)"
             " VALUES (?,?,?,?,?,?,?, 'scheduled', ?)",
-            [config.CIRCLE_ID, action["id"], "whatsapp", "Ruth", config.RUTH_WHATSAPP_TO or None, action["body"], send_at, db.now()],
+            [config.CIRCLE_ID, action["id"], "whatsapp", whatsapp.patient_label(), config.RUTH_WHATSAPP_TO or None, action["body"], send_at, db.now()],
         )
         sid = cur.lastrowid
-    return {"channel": "whatsapp", "to": "Ruth", "body": action["body"], "status": "scheduled",
+    return {"channel": "whatsapp", "to": whatsapp.patient_label(), "body": action["body"], "status": "scheduled",
             "scheduled_id": sid, "send_at": send_at, "send_at_local": fmt_local(send_at)}
 
 
