@@ -1,0 +1,137 @@
+close the current 8100 server adn open a new one bc i want to check and play around with it
+
+---
+
+on start up why does it show this 
+
+<pasted_content id="ee58">
+
+CareLoop:
+CareLoop's memory has nothing on that yet, so I can't answer it. Log the call or add the letter and I'll remember it.
+
+Why? See sources and conflicts
+You:
+yeah add pateitn John Doe, age 50, with anxiety takign xanax 0.5 mg
+
+CareLoop:
+Here's what I'd change in the record. Check it before I save it.
+
+set person Person: patient: John Doe
+upsert medication Add Xanax
+add note Note: Anxiety, age and dose
+Looks right, save
+Don't save
+CareLoop:
+Saved. Here's what changed:
+
+updated Person: patient John Doe
+added Added Xanax
+added Note: Anxiety, age and dose
+</pasted_content id="ee58">
+
+ instead of clean new chat?
+
+---
+
+why 
+
+<pasted_content id="ee58">
+can u change john's daily whatshare reminer to 3pm and twive a day at 9
+
+CareLoop:
+I can't change reminders. I can only look things up and draft messages for your approval. I also found nothing in memory about John's daily WhatsApp reminder or its current time 1. The only schedule note says John takes Xanax 1.
+
+
+Your request is also unclear. I can't tell if you want one reminder at 3pm, or two a day, with one at 3pm and one at 9. Please tell me the exact times and whether 9 means morning or evening.
+
+
+I can draft a note with the new times for you to approve. Someone would still need to make the change in the reminder settings.
+
+</pasted_content id="ee58">
+
+---
+
+just checkign but the rmeind would send a messge to whatsapp
+
+---
+
+<pasted_content id="ee58">
+What would fix it:
+- Repeating reminders: "Remind John every day at 3pm and 9am to take his Xanax" would make one daily schedule. Each one shows on the Reminders page with its next send time, and you can edit or cancel it. Changing the times later would work by chat or on the page.
+- Smarter routing: let Claude decide whether a message is a question, an update or a reminder, instead of keyword matching. Typos like "reminer" and "can you change…" would then go to the right place, and Claude would ask if a time is unclear (9am or 9pm?).
+- Approval stays: you'd still approve each new or changed reminder before anything is sent.
+
+Want me to build both?
+</pasted_content id="ee58">
+
+ yeah
+
+---
+
+why did arnav nepal replace john doe WTF 
+
+<pasted_content id="ee58">
+Here's what I'd change in the record. Check it before I save it.
+
+set person Person: patient: Arnav Nepal, conditions: schizophrenia disorder
+patient was John Doe
+upsert contact Add contact Dr. Bob Smith: psychiatrist
+Looks right, save
+Don't save
+CareLoop:
+Saved. Here's what changed:
+
+updated Person: patient John Doe → Arnav Nepal, conditions schizophrenia disorder
+added Added contact Dr. Bob Smith: role psychiatrist
+</pasted_content id="ee58">
+
+ i said add a new patient add a new patient, arnav nepal, schizopernhia disorder, and set a reminder at 4 pm everyday to take his meds, and inlcude his doctor Dr.Bob Smith as his psychiatrist in
+
+
+<pasted_content id="ee58">
+add a new patient, arnav nepal, schizopernhia disorder, and set a reminder at 4 pm everyday to take his meds, and inlcude his doctor Dr.Bob Smith as his psychiatrist in
+
+CareLoop:
+Here's what I'd change in the record. Check it before I save it.
+
+set person Person: patient: Arnav Nepal, conditions: schizophrenia disorder
+patient was John Doe
+upsert contact Add contact Dr. Bob Smith: psychiatrist
+Looks right, save
+Don't save
+CareLoop:
+Saved. Here's what changed:
+
+updated Person: patient John Doe → Arnav Nepal, conditions schizophrenia disorder
+added Added contact Dr. Bob Smith: role psychiatrist
+</pasted_content id="ee58">
+
+---
+
+why cant it add new people? 
+
+<pasted_content id="ee58">
+Here's what I'd change in the record. Check it before I save it.
+
+set person Person
+Saved. Memory is updating; see the People tab.
+CareLoop:
+I can't add new patients, and these reminders go to John Doe. Should I set up medicine reminders for John Doe at 9 AM and 9 PM daily?
+
+CareLoop:
+Saved. Here's what changed:
+
+</pasted_content id="ee58">
+
+---
+
+<pasted_content id="ee58">
+Should I start multi-person now? I'd merge daily reminders into main first, then build it on its own branch:
+- Each record entry belongs to a person.
+- The People page gets one card per patient.
+- "Add a new patient Ramesh Reddy…" creates that person.
+- Reminders go to the right person.
+- When the chat can't tell who you mean, it asks.
+</pasted_content id="ee58">
+
+ add

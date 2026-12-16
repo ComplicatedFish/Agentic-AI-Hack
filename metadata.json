@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y5PPFNEW6NJKFK6XW4AWW2",
+  "strategy": "manual-commit",
+  "branch": "feat/multi-person",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "app/actions.py",
+    "app/db.py",
+    "app/main.py",
+    "app/memory.py",
+    "app/people.py",
+    "app/persons.py",
+    "app/reminders.py",
+    "app/whatsapp.py",
+    "seed.py",
+    "tests/test_people.py",
+    "tests/test_persons.py",
+    "web/src/App.tsx",
+    "web/src/People.tsx",
+    "web/src/api.ts",
+    "web/src/styles.css"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 116,
+    "cache_creation_tokens": 103803,
+    "cache_read_tokens": 9634446,
+    "output_tokens": 63630,
+    "api_call_count": 58
+  },
+  "redaction": {
+    "replacements": 498,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 61,
+      "credentialed_uri": 0,
+      "entropy": 437,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
