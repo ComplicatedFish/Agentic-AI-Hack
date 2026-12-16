@@ -786,9 +786,31 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
 
 // ---------------------------------------------------------------- why sheet
 
+// The memory passages come back as an LLM summary plus a trailing "Evidence: chunk N of document ..."
+// list; the list is for debugging, not for Maya.
+const cleanExcerpt = (t?: string) => (t || '').replace(/\n*\s*Evidence:[\s\S]*$/, '').trim();
+const prettyDataset = (d: string) => d.replace(/^careloop_/, '').replace(/^\w/, (c) => c.toUpperCase());
+const KIND_LABEL: Record<Source['kind'], string> = { memory: 'From memory', rule: 'Worked out', fact: 'Saved fact' };
+
+function KindIcon({ kind }: { kind: Source['kind'] }) {
+  const d =
+    kind === 'memory'
+      ? 'M12 3a7 7 0 0 0-7 7c0 2.4 1.2 4.1 2.6 5.4.6.6.9 1.3.9 2.1V19a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2v-1.5c0-.8.3-1.5.9-2.1C17.8 14.1 19 12.4 19 10a7 7 0 0 0-7-7Zm-1.5 15h3v1h-3v-1Z'
+      : kind === 'rule'
+        ? 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm1 3v3h8V5H8Zm0 6v2h2v-2H8Zm3 0v2h2v-2h-2Zm3 0v2h2v-2h-2Zm-6 4v2h2v-2H8Zm3 0v2h2v-2h-2Zm3 0v2h2v-2h-2Z'
+        : 'M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm8 1.5V8h4.5L14 3.5ZM8 12v2h8v-2H8Zm0 4v2h6v-2H8Z';
+  return (
+    <svg className={`wk wk-${kind}`} viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+
 function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
   const [w, setW] = useState<Why | null>(null);
   const [graph, setGraph] = useState(false);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [tab, setTab] = useState<'sources' | 'reasoning' | 'memory'>('sources');
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     api.why(id).then(setW).catch(() => setW(null));
@@ -797,87 +819,175 @@ function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [id, onClose]);
-  return (
-    <div className="scrim" onClick={onClose}>
-      <aside className="sheet" role="dialog" aria-modal="true" aria-label="Why this answer" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-head">
-          <h2>Why</h2>
-          <button ref={closeRef} className="icon" aria-label="Close" onClick={onClose}>
-            ✕
-          </button>
+  const toggle = (k: string) => setOpen((o) => ({ ...o, [k]: !o[k] }));
+
+  const passages = w ? w.recall.reduce((n, r) => n + r.results, 0) : 0;
+  const datasets = w ? [...new Set(w.recall.flatMap((r) => r.datasets))].map(prettyDataset) : [];
+
+  const conflicts =
+    w &&
+    w.conflicts.map((c, i) => (
+      <section key={i} className="wconf" aria-label="Sources disagree">
+        <p className="wconf-h">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M12 2 1 21h22L12 2Zm1 15h-2v-2h2v2Zm0-4h-2V9h2v4Z" />
+          </svg>
+          Two sources disagree on the {c.predicate}
+        </p>
+        <p className="wconf-s">
+          {c.subject}. CareLoop shows both and won't pick one. Confirm before anything is sent.
+        </p>
+        <div className="wconf-vals">
+          {c.values.map((x) => (
+            <div key={x.value} className="wconf-v">
+              <span className="wconf-num">{x.value}</span>
+              <span className="wconf-src">{x.source}</span>
+              <span className="wconf-date">{x.date}</span>
+            </div>
+          ))}
         </div>
-        {!w ? (
-          <p className="muted">Loading.</p>
-        ) : (
+      </section>
+    ));
+
+  const sourceBody = (src: Source) => {
+    const ex = cleanExcerpt(src.excerpt);
+    const k = 's' + src.n;
+    if (src.kind === 'memory' && ex)
+      return (
+        <>
+          <p className={`wsrc-x${open[k] ? '' : ' clamp'}`}>{ex}</p>
+          {ex.length > 160 && (
+            <button className="wmore" onClick={() => toggle(k)} aria-expanded={!!open[k]}>
+              {open[k] ? 'Show less' : 'Show the full passage'}
+            </button>
+          )}
+        </>
+      );
+    return src.detail ? <p className="wsrc-d">{src.detail.replace(/^Rules engine:\s*/, '')}</p> : null;
+  };
+
+  const sourceCard = (src: Source) => (
+    <li key={src.n} className="wsrc">
+      <span className="wsrc-n" aria-label={`Source ${src.n}`}>
+        {src.n}
+      </span>
+      <div className="wsrc-main">
+        <p className="wsrc-t">{src.label}</p>
+        <p className="wsrc-m">
+          <span className={`wtag wtag-${src.kind}`}>
+            <KindIcon kind={src.kind} />
+            {KIND_LABEL[src.kind]}
+            {src.dataset && ` · ${prettyDataset(src.dataset)}`}
+          </span>
+          {src.date && <span>{src.date}</span>}
+        </p>
+        {sourceBody(src)}
+      </div>
+    </li>
+  );
+
+  const rules =
+    w &&
+    w.rule_inputs.length > 0 && (
+      <ul className="wrules">
+        {w.rule_inputs.map((r) => (
+          <li key={r.title}>
+            <span className="wrules-t">{r.title}</span>
+            {typeof r.inputs.explain === 'string' && <span className="wrules-x">{r.inputs.explain as string}</span>}
+          </li>
+        ))}
+      </ul>
+    );
+
+  const history =
+    w &&
+    w.history.length > 0 && (
+      <ul className="whist">
+        {w.history.map((h, i) => (
+          <li key={i}>
+            <span className="old">{h.statement}</span>
+            <span className="whist-m">Retired · {h.source}, {h.date}</span>
+          </li>
+        ))}
+      </ul>
+    );
+
+  const memory = w && (
+    <div className="wmem">
+      {passages === 0 ? (
+        <p>Nothing came back from memory for this question{datasets.length > 0 && <> (searched {datasets.join(', ')})</>}.</p>
+      ) : (
+        <p>
+          Answered by <strong>{w.engine}</strong> using{' '}
+          <strong>
+            {passages} recalled passage{passages === 1 ? '' : 's'}
+          </strong>
+          {datasets.length > 0 && <> from {datasets.join(', ')}</>}.
+        </p>
+      )}
+      {graph ? (
+        <iframe className="graph" title="Memory graph" src={w.graph_url} sandbox="allow-scripts" />
+      ) : (
+        <button className="ghost wgraph" onClick={() => setGraph(true)}>
+          Show the memory graph
+        </button>
+      )}
+    </div>
+  );
+
+  const body = w && (
+    <>
+      {conflicts}
+      <div className="wtabs" role="tablist">
+        {(
+          [
+            ['sources', 'Sources', w.sources.length],
+            ['reasoning', 'Reasoning', w.rule_inputs.length + w.history.length],
+            ['memory', 'Memory', passages],
+          ] as const
+        ).map(([k, label, n]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
+            {label} <span className="wcount">{n}</span>
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" className="wpanel">
+        {tab === 'sources' &&
+          (w.sources.length ? (
+            <ol className="wsrcs">{w.sources.map(sourceCard)}</ol>
+          ) : (
+            <p className="muted">No sources. Memory had nothing on this question, so CareLoop didn't answer it.</p>
+          ))}
+        {tab === 'reasoning' && (
           <>
-            <p className="muted small">{w.question}</p>
-            {w.conflicts.map((c, i) => (
-              <section key={i}>
-                <h3>These disagree</h3>
-                <p className="small">{c.subject}, {c.predicate}. CareLoop shows both and doesn't pick.</p>
-                <div className="conflict">
-                  {c.values.map((v) => (
-                    <div key={v.value}>
-                      <span className="num">{v.value}</span>
-                      <span className="cs">{v.source} · {v.date}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ))}
-            <section>
-              <h3>Sources</h3>
-              <ol className="whysrc">
-                {w.sources.map((s) => (
-                  <li key={s.n}>
-                    <strong>{s.label}</strong>
-                    {s.date ? ` · ${s.date}` : ''}
-                    {s.detail && <span className="block small muted">{s.detail}</span>}
-                    {s.excerpt && <span className="block small excerpt">{s.excerpt.slice(0, 280)}</span>}
-                  </li>
-                ))}
-              </ol>
-            </section>
-            {w.rule_inputs.length > 0 && (
-              <section>
-                <h3>How dates were worked out</h3>
-                <ul className="plain small">
-                  {w.rule_inputs.map((r) => (
-                    <li key={r.title}>
-                      <strong>{r.title}</strong>
-                      {typeof r.inputs.explain === 'string' && <span className="block muted">{r.inputs.explain as string}</span>}
-                    </li>
-                  ))}
-                </ul>
-              </section>
+            {rules || <p className="muted">No dates were calculated for this answer.</p>}
+            {history && (
+              <>
+                <h3 className="wsec-h">Replaced information</h3>
+                {history}
+              </>
             )}
-            {w.history.length > 0 && (
-              <section>
-                <h3>History</h3>
-                <ul className="plain small">
-                  {w.history.map((h, i) => (
-                    <li key={i}>
-                      <span className="old">{h.statement}</span> <span className="muted">retired · {h.source}, {h.date}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            <section>
-              <h3>Memory</h3>
-              <p className="small muted">
-                Answered by {w.engine}. {w.recall.map((r) => `Recalled ${r.results} passages from ${r.datasets.join(', ')} (${r.backend}).`).join(' ')}
-              </p>
-              {graph ? (
-                <iframe className="graph" title="Memory graph" src={w.graph_url} sandbox="allow-scripts" />
-              ) : (
-                <button className="ghost" onClick={() => setGraph(true)}>
-                  Show the memory graph
-                </button>
-              )}
-            </section>
           </>
         )}
+        {tab === 'memory' && memory}
+      </div>
+    </>
+  );
+  return (
+    <div className="scrim" onClick={onClose}>
+      <aside className="sheet why" role="dialog" aria-modal="true" aria-labelledby="why-title" onClick={(e) => e.stopPropagation()}>
+        <header className="whead">
+          <div>
+            <p className="weye">Why this answer</p>
+            <h2 id="why-title" className="wq">{w ? w.question : 'Loading…'}</h2>
+          </div>
+          <button ref={closeRef} className="icon wclose" aria-label="Close" onClick={onClose}>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6 6.4 5Z" />
+            </svg>
+          </button>
+        </header>
+        <div className="wbody">{body}</div>
       </aside>
     </div>
   );
@@ -919,10 +1029,58 @@ function Approvals({ actions, refresh, send }: { actions: Action[]; refresh: () 
   );
 }
 
+// Reminders: Maya's follow-ups and the WhatsApp messages queued for Ruth, on one timeline.
+type Agenda = {
+  key: string;
+  at: Date;
+  allDay: boolean;
+  title: string;
+  done: boolean;
+  r?: Reminder;
+  m?: Scheduled;
+};
+
+const DAY = 86400000;
+// Everything on this page reads in Ruth's timezone (the server's CARELOOP_TZ), whatever the viewer's
+// browser is set to: reminder dues are already local wall-clock strings, so UTC instants are converted
+// to the same wall clock before they're compared or shown.
+const CARE_TZ = 'America/Los_Angeles';
+const wall = (d: Date) => new Date(d.toLocaleString('sv-SE', { timeZone: CARE_TZ }).replace(' ', 'T'));
+const nowWall = () => wall(new Date());
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dayLabel = (d: Date) => {
+  const diff = Math.round((startOfDay(d).getTime() - startOfDay(nowWall()).getTime()) / DAY);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  if (diff === -1) return 'Yesterday';
+  return d.toLocaleDateString('en-US', { weekday: 'long' });
+};
+const dateLabel = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const timeLabel = (a: Agenda) =>
+  a.allDay ? 'Any time' : a.at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const msgStatus: Record<Scheduled['status'], string> = {
+  scheduled: 'Scheduled',
+  sending: 'Sending',
+  sent: 'Sent',
+  sent_template: 'Sent',
+  preview: 'Preview',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+function WaIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" className="wa">
+      <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2l-.5-.3Z" />
+    </svg>
+  );
+}
+
 function Reminders({ send }: { send: (t: string) => void }) {
   const [rs, setRs] = useState<Reminder[]>([]);
   const [msgs, setMsgs] = useState<{ configured: boolean; thread: Message[] } | null>(null);
   const [sched, setSched] = useState<Scheduled[]>([]);
+  const [showDone, setShowDone] = useState(false);
   const load = useCallback(() => {
     api.reminders().then(setRs).catch(() => setRs([]));
     api.scheduled().then(setSched).catch(() => setSched([]));
@@ -937,84 +1095,185 @@ function Reminders({ send }: { send: (t: string) => void }) {
     await api.cancelScheduled(id).catch(() => undefined);
     load();
   };
+  const sendNow = async (id: number) => {
+    await api.sendScheduledNow(id).catch(() => undefined);
+    load();
+  };
   const toggle = async (r: Reminder) => {
     await api.setReminder(r.id, !r.done);
     load();
   };
-  return (
-    <section className="page">
-      <h1>Reminders</h1>
-      <p className="sub">Follow-ups CareLoop set when you approved something, and messages to Ruth.</p>
-      <ul className="rems">
-        {rs.map((r) => (
-          <li key={r.id} className={r.done ? 'donerem' : ''}>
-            <label className="check">
-              <input type="checkbox" checked={!!r.done} onChange={() => toggle(r)} />
-              <span>
-                {r.done ? <s>{r.text}</s> : <strong>{r.text}</strong>}
-                <span className="muted small block">
-                  {r.due.length > 10 ? fmtDate(r.due.slice(0, 10)) + ', ' + r.due.slice(11, 16) : fmtDate(r.due)} · {r.who}
-                  {r.file && (
-                    <>
-                      {' · '}
-                      <a href={`/api/files/${r.file}`}>Add to calendar</a>
-                    </>
-                  )}
-                </span>
-              </span>
-            </label>
-          </li>
-        ))}
-        {rs.length === 0 && <li className="none">No reminders yet.</li>}
-      </ul>
-      <h2>Scheduled for Ruth</h2>
-      <ul className="rems">
-        {sched.map((m) => (
-          <li key={m.id} className={m.status === 'cancelled' ? 'donerem' : ''}>
-            <span>
-              <strong>{m.body}</strong>
-              <span className="muted small block">
-                WhatsApp · {m.send_at_local} ·{' '}
-                {m.status === 'scheduled'
-                  ? 'Scheduled'
-                  : m.status === 'preview'
-                    ? 'Preview (WhatsApp not connected)'
-                    : m.status === 'failed'
-                      ? `Failed${m.error ? ': ' + m.error.slice(0, 80) : ''}`
-                      : m.status === 'sent_template'
-                        ? 'Sent (Twilio template)'
-                        : m.status.charAt(0).toUpperCase() + m.status.slice(1)}
-              </span>
-            </span>
-            {m.status === 'scheduled' && (
-              <span className="row">
-                <button className="ghost" onClick={async () => { await api.sendScheduledNow(m.id).catch(() => undefined); load(); }}>
-                  Send now
-                </button>
-                <button className="ghost" onClick={() => cancel(m.id)}>
-                  Cancel
-                </button>
-              </span>
-            )}
-          </li>
-        ))}
-        {sched.length === 0 && <li className="none">Nothing scheduled. Try "Remind Mom at 7pm to take her evening pills".</li>}
-      </ul>
-      <h2>Ruth's WhatsApp</h2>
-      <div className="phone" aria-label="Messages to Ruth">
-        {msgs && msgs.thread.length === 0 && <p className="muted small">No messages yet.</p>}
+
+  const items: Agenda[] = [
+    ...rs.map((r) => {
+      const allDay = r.due.length <= 10;
+      return { key: 'r' + r.id, at: new Date(allDay ? r.due + 'T23:59' : r.due), allDay, title: r.text, done: !!r.done, r };
+    }),
+    ...sched.map((m) => ({
+      key: 'm' + m.id,
+      at: wall(new Date(m.send_at)),
+      allDay: false,
+      title: m.body,
+      done: m.status !== 'scheduled' && m.status !== 'failed',
+      m,
+    })),
+  ].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const upcoming = items.filter((i) => !i.done);
+  const done = items.filter((i) => i.done);
+  const tasksOpen = rs.filter((r) => !r.done).length;
+  const queued = sched.filter((m) => m.status === 'scheduled').length;
+
+  const summary =
+    upcoming.length === 0
+      ? "You're all caught up."
+      : [
+          tasksOpen > 0 && `${tasksOpen} follow-up${tasksOpen === 1 ? '' : 's'} for you`,
+          queued > 0 && `${queued} message${queued === 1 ? '' : 's'} queued for Ruth`,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+  const quick = (
+    <div className="rq">
+      <span className="rq-label">Remind Ruth on WhatsApp</span>
+      <div className="rq-btns">
+        <button onClick={() => send('Remind Mom at 7pm to take her evening pills')}>Tonight at 7 PM</button>
+        <button onClick={() => send('Remind Mom in 2 minutes to take her evening pills')}>In 2 minutes</button>
+        <button onClick={() => send('Remind Ruth')}>Send a nudge now</button>
+      </div>
+    </div>
+  );
+
+  const who = (i: Agenda) =>
+    i.m ? (
+      <span className={`rtag to-ruth st-${i.m.status}`}>
+        <WaIcon /> To Ruth{i.m.status !== 'scheduled' && ` · ${msgStatus[i.m.status]}`}
+      </span>
+    ) : (
+      <span className="rtag for-you">For {i.r?.who || 'you'}</span>
+    );
+
+  const rowActions = (i: Agenda) =>
+    i.m ? (
+      i.m.status === 'scheduled' && (
+        <span className="ract">
+          <button className="link" onClick={() => sendNow(i.m!.id)}>Send now</button>
+          <button className="link quiet" onClick={() => cancel(i.m!.id)}>Cancel</button>
+        </span>
+      )
+    ) : (
+      i.r?.file && (
+        <span className="ract">
+          <a className="link" href={`/api/files/${i.r.file}`}>Add to calendar</a>
+        </span>
+      )
+    );
+
+  const check = (i: Agenda) =>
+    i.r ? (
+      <input
+        type="checkbox"
+        className="rchk"
+        checked={i.done}
+        onChange={() => toggle(i.r!)}
+        aria-label={i.done ? `Mark "${i.title}" not done` : `Mark "${i.title}" done`}
+      />
+    ) : (
+      <span className="rdot" aria-hidden="true">
+        <WaIcon />
+      </span>
+    );
+
+  const empty = (
+    <div className="rempty">
+      <p className="rempty-t">Nothing coming up</p>
+      <p className="rempty-s">When you approve a refill or appeal, CareLoop adds the follow-up here. You can also schedule a WhatsApp reminder for Ruth.</p>
+    </div>
+  );
+
+  const thread = (
+    <div className="rphone" aria-label="WhatsApp with Ruth">
+      <div className="rphone-bar">
+        <span className="ravatar" aria-hidden="true">R</span>
+        <span>
+          <strong>Ruth</strong>
+          <span className="rphone-sub">{msgs?.configured ? 'WhatsApp' : 'WhatsApp preview · not connected'}</span>
+        </span>
+      </div>
+      <div className="rphone-body">
+        {(!msgs || msgs.thread.length === 0) && sched.filter((m) => m.status === 'scheduled').length === 0 && (
+          <p className="rphone-empty">No messages yet.</p>
+        )}
         {msgs?.thread.map((m) => (
           <div key={m.id} className={`bubble ${m.direction}`}>
             {m.body}
-            <span className="meta">{m.direction === 'out' ? (m.status === 'sent' ? 'Sent' : m.status === 'sent_template' ? 'Sent (Twilio template)' : m.status === 'preview' ? 'Preview' : m.status) : 'Ruth'}</span>
+            <span className="meta">
+              {new Date(m.created_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: CARE_TZ })}
+              {m.direction === 'out' && m.status === 'preview' && ' · preview'}
+            </span>
           </div>
         ))}
+        {sched
+          .filter((m) => m.status === 'scheduled')
+          .map((m) => (
+            <div key={'s' + m.id} className="bubble out pending">
+              {m.body}
+              <span className="meta">Scheduled · {m.send_at_local}</span>
+            </div>
+          ))}
       </div>
-      {msgs && !msgs.configured && <p className="muted small">WhatsApp isn't connected on this server, so messages show as previews.</p>}
-      <div className="chips">
-        <button onClick={() => send('Remind Ruth')}>Remind Ruth</button>
-        <button onClick={() => send('Remind Mom in 2 minutes to take her evening pills')}>Remind Mom in 2 minutes</button>
+    </div>
+  );
+
+  const row = (i: Agenda) => (
+    <li key={i.key} className={`rrow${i.done ? ' is-done' : ''}${i.m ? ' is-msg' : ''}`}>
+      <time className="rwhen">
+        <span>{dayLabel(i.at)}</span>
+        <span className="rwhen-t">{i.allDay ? dateLabel(i.at) : timeLabel(i)}</span>
+      </time>
+      <div className="rmain">
+        <p className={`rtitle${i.m ? ' quote' : ''}`}>{i.title}</p>
+        <div className="rmeta">
+          {who(i)}
+          {i.m?.status === 'failed' && i.m.error && <span className="rerr">{i.m.error.slice(0, 80)}</span>}
+        </div>
       </div>
+      {i.r ? check(i) : rowActions(i)}
+    </li>
+  );
+
+  const lastIn = [...(msgs?.thread || [])].reverse().find((m) => m.direction === 'in');
+  return (
+    <section className="page rp">
+      <header className="rhead">
+        <h1>Reminders</h1>
+        <p className="rsum">{summary}</p>
+      </header>
+      {upcoming.length === 0 ? empty : <ul className="rlist">{upcoming.map(row)}</ul>}
+      {done.length > 0 && (
+        <div className="rdone">
+          <button className="link quiet" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
+            {showDone ? 'Hide' : 'Show'} {done.length} completed
+          </button>
+          {showDone && <ul className="rlist">{done.map(row)}</ul>}
+        </div>
+      )}
+      <section className="rsec">
+        <h2 className="rsec-h">Ruth</h2>
+        <details className="rruth">
+          <summary>
+            <span className="ravatar" aria-hidden="true">R</span>
+            <span className="rruth-m">
+              <strong>{lastIn ? `“${lastIn.body}”` : 'No replies yet'}</strong>
+              <span className="rmeta">
+                {msgs?.thread.length || 0} messages{queued > 0 && ` · ${queued} queued`} · open the chat
+              </span>
+            </span>
+          </summary>
+          {thread}
+        </details>
+      </section>
+      {quick}
     </section>
   );
 }
@@ -1122,11 +1381,16 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
       <p className="r-eyebrow">Your helpers</p>
       <div className="r-helpers">
         {helpers.map((m) => (
-          <button key={m.id} className="r-btn light" onClick={() => setCalling(m.name)}>
-            <span className="face big" aria-hidden="true">
+          <button key={m.id} className="r-call" onClick={() => setCalling(m.name)}>
+            <span className="r-face" aria-hidden="true">
               {m.name[0]}
-            </span>{' '}
-            Call {m.name}
+            </span>
+            <span className="r-call-name">Call {m.name}</span>
+            <span className="r-call-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26">
+                <path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8Z" />
+              </svg>
+            </span>
           </button>
         ))}
       </div>
@@ -1149,13 +1413,16 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
         <div className="r-card" aria-live="polite">
           {cards[i]}
         </div>
+        <p className="r-dots" aria-label={`${i + 1} of ${cards.length}`}>
+          {cards.map((_, k) => (
+            <span key={k} className={k === i ? 'on' : ''} />
+          ))}
+        </p>
         <div className="r-nav">
-          {i > 0 ? (
+          {i > 0 && (
             <button className="r-btn light" onClick={() => setI(i - 1)}>
               Back
             </button>
-          ) : (
-            <span />
           )}
           {i < cards.length - 1 && (
             <button className="r-btn" onClick={() => setI(i + 1)}>
@@ -1163,11 +1430,6 @@ function Ruth({ home, onBack }: { home: Home | null; onBack: () => void }) {
             </button>
           )}
         </div>
-        <p className="r-dots" aria-label={`${i + 1} of ${cards.length}`}>
-          {cards.map((_, k) => (
-            <span key={k} className={k === i ? 'on' : ''} />
-          ))}
-        </p>
       </main>
     </div>
   );
