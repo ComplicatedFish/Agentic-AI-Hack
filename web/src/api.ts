@@ -45,6 +45,7 @@ export interface Home {
   coming_up: { kind: string; title: string; date: string; days: number; explain: string }[];
   pending_actions: number;
   memory: string;
+  boot: string; // changes on every server start
 }
 
 export interface Source {
@@ -102,6 +103,22 @@ export interface Action {
   checked_numbers: number;
   send_at: string | null;
   send_at_local: string;
+  schedule: { times?: string[]; replaces?: number | null; cancel?: number } | null;
+  schedule_text: string; // "Every day at 9:00 AM and 3:00 PM"
+}
+
+export interface Clarify {
+  clarify: string; // a question back before anything is drafted
+  request: string;
+}
+
+export interface Schedule {
+  id: number;
+  body: string;
+  times: string[];
+  times_local: string;
+  next_at: string | null;
+  next_local: string;
 }
 
 export interface Scheduled {
@@ -113,6 +130,7 @@ export interface Scheduled {
   send_at_local: string;
   status: 'scheduled' | 'sending' | 'sent' | 'sent_template' | 'preview' | 'failed' | 'cancelled';
   error: string | null;
+  schedule_id: number | null;
 }
 
 export interface CardFact {
@@ -166,6 +184,7 @@ export interface ProposedChange extends Op {
 }
 
 export interface Proposal {
+  notice?: string; // nothing proposed, and why
   id: number;
   text: string;
   changes: ProposedChange[];
@@ -275,7 +294,12 @@ export const api = {
   confirmCall: (id: number) => call<{ call: Call; changes: Change[] }>('POST', `/api/calls/${id}/confirm`, {}),
   actions: (status?: string) => call<Action[]>('GET', `/api/actions${status ? `?status=${status}` : ''}`),
   draft: (kind: Action['kind'], open_item_id?: number, request?: string) =>
-    call<Action>('POST', '/api/actions', { kind, open_item_id, request }),
+    call<Action | Clarify>('POST', '/api/actions', { kind, open_item_id, request }),
+  route: (text: string) =>
+    call<{ intent: 'question' | 'update' | 'reminder' | 'call' | 'refax'; contact: string } | null>('POST', '/api/route', { text }),
+  schedules: () => call<Schedule[]>('GET', '/api/schedules'),
+  setScheduleTimes: (id: number, times: string[]) => call<Schedule>('PATCH', `/api/schedules/${id}`, { times }),
+  stopSchedule: (id: number) => call<{ ok: boolean }>('POST', `/api/schedules/${id}/cancel`),
   approve: (id: number, checked_numbers: boolean) => call<Action>('POST', `/api/actions/${id}/approve`, { checked_numbers }),
   reject: (id: number, reason: string) => call<Action>('POST', `/api/actions/${id}/reject`, { reason }),
   reminders: () => call<Reminder[]>('GET', '/api/reminders'),

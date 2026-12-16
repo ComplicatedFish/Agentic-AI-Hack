@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import PeoplePage from './People';
 import { VoiceButton } from './Voice';
-import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Proposal, Reminder, Scheduled, Source, Why, api } from './api';
+import { Action, Answer, ApiError, Call, Change, Home, ItemDetail, Message, OpenItem, Proposal, Reminder, Schedule, Scheduled, Source, Why, api } from './api';
 
 type Tab = 'chat' | 'people' | 'approvals' | 'reminders';
 
@@ -28,6 +28,7 @@ interface UiState {
   onboarded: boolean;
   view: 'maya' | 'ruth';
   msgs: Msg[];
+  boot?: string; // the server start this chat belongs to
 }
 
 const UI_STORE = 'careloop-ui:v1';
@@ -134,6 +135,8 @@ export default function App() {
   const refresh = useCallback(async () => {
     try {
       const [h, a] = await Promise.all([api.home(), api.actions()]);
+      // The server restarted since this chat began: start a clean chat (memory is on the server).
+      setUi((u) => (u.boot === h.boot ? u : { ...u, boot: h.boot, msgs: [] }));
       setHome(h);
       setActions(a);
       setOffline(false);
@@ -148,16 +151,30 @@ export default function App() {
   const push = (m: Omit<Msg, 'id'>) => setUi((u) => ({ ...u, msgs: [...u.msgs, { id: uid(), ...m }] }));
   const bot = (text: string | undefined, blocks: Block[] = []) => push({ role: 'bot', text, blocks });
 
+  // A reminder request CareLoop asked a question about ("9am or 9pm?"); the next message answers it.
+  const clarifyFor = useRef<{ request: string; question: string } | null>(null);
+
   const draft = async (what: Action['kind'], itemId?: number, request?: string) => {
     const conflict = home?.needs_you.find((i) => i.kind === 'fact_conflict');
     const blocked = home?.needs_you.find((i) => i.kind === 'refill_blocked_by_pa');
-    const a = await api.draft(what, itemId ?? (what === 'refax_request' ? (conflict ?? blocked)?.id : undefined), request);
+    const res = await api.draft(what, itemId ?? (what === 'refax_request' ? (conflict ?? blocked)?.id : undefined), request);
+    if ('clarify' in res) {
+      clarifyFor.current = { request: res.request, question: res.clarify };
+      bot(res.clarify);
+      return;
+    }
+    const a = res;
     await refresh();
+    const first = namesFrom(home).first;
     if (what === 'patient_reminder')
       bot(
-        a.send_at
-          ? `Here's the WhatsApp message for ${namesFrom(home).first}, set for ${a.send_at_local}. It's scheduled only when you approve it.`
-          : `Here's exactly what ${namesFrom(home).first} would get. It goes out only when you approve it.`,
+        a.schedule?.cancel
+          ? `This stops the daily WhatsApp reminder for ${first}. Approve it to turn it off.`
+          : a.schedule
+            ? `Here's the daily WhatsApp message for ${first}, ${a.schedule_text.toLowerCase()}. It starts only when you approve it.`
+            : a.send_at
+              ? `Here's the WhatsApp message for ${first}, set for ${a.send_at_local}. It's scheduled only when you approve it.`
+              : `Here's exactly what ${first} would get. It goes out only when you approve it.`,
         [{ kind: 'draft', id: a.id }],
       );
     else
@@ -175,7 +192,24 @@ export default function App() {
     push({ role: 'user', text: text.trim() });
     setThinking(true);
     try {
-      const intent = route(text, namesFrom(home));
+      // Answering CareLoop's question about a reminder: send the original request with the answer.
+      if (clarifyFor.current && text.trim().length < 80 && !text.trim().endsWith('?')) {
+        const { request, question } = clarifyFor.current;
+        clarifyFor.current = null;
+        await draft('patient_reminder', undefined, `${request}\nYou asked: "${question}"\nThey answered: "${text.trim()}"`.slice(0, 600));
+        return;
+      }
+      clarifyFor.current = null;
+      let intent = route(text, namesFrom(home));
+      // Keywords didn't settle it: ask Claude (typos, "can you change...", calls without the usual words).
+      if ((intent.kind === 'ask' && !intent.about) || intent.kind === 'update') {
+        const r = await api.route(text).catch(() => null);
+        if (r?.intent === 'reminder') intent = { kind: 'draft', what: 'patient_reminder', request: text.trim() };
+        else if (r?.intent === 'update') intent = { kind: 'update' };
+        else if (r?.intent === 'call') intent = { kind: 'call', contact: r.contact || 'Call', text: text.trim() };
+        else if (r?.intent === 'refax') intent = { kind: 'draft', what: 'refax_request' };
+        else if (r?.intent === 'question') intent = { kind: 'ask' };
+      }
       if (intent.kind === 'home') {
         await refresh();
         bot(undefined, [{ kind: 'home' }, { kind: 'chips', options: ["What's unresolved for Mom?", 'Draft the re-fax request', 'Log a call'] }]);
@@ -190,8 +224,12 @@ export default function App() {
         }
       } else if (intent.kind === 'update') {
         const proposal = await api.propose(text);
-        if (proposal.changes.length) {
+        if (proposal.notice) {
+          bot(proposal.notice);
+        } else if (proposal.changes.length) {
           bot("Here's what I'd change in the record. Check it before I save it.", [{ kind: 'update', proposal }]);
+          // "...and remind him every day at 4pm": the reminder part gets its own draft.
+          if (/\bremind/i.test(text)) await draft('patient_reminder', undefined, text.trim());
         } else {
           await api.discardUpdate(proposal.id).catch(() => undefined);
           const answer = await api.ask(text);
@@ -849,7 +887,7 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
     }
   };
   const reject = async () => {
-    await api.reject(a.id, 'Declined by Maya');
+    await api.reject(a.id, 'Declined');
     await refresh();
   };
   const label =
@@ -857,8 +895,12 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
       ? 'Needs approval'
       : a.status === 'approved'
         ? a.kind === 'patient_reminder'
-          ? a.delivery?.status === 'scheduled'
-            ? `Scheduled, ${a.delivery.send_at_local ?? a.send_at_local}`
+          ? a.delivery?.status === 'stopped'
+            ? 'Stopped'
+            : a.delivery?.status === 'scheduled'
+            ? a.schedule
+              ? `Daily, next ${a.delivery.send_at_local ?? ''}`
+              : `Scheduled, ${a.delivery.send_at_local ?? a.send_at_local}`
             : a.delivery?.status === 'preview'
               ? 'Preview'
               : 'Sent'
@@ -872,7 +914,12 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
       </div>
       <p className="muted small">To {a.recipient}</p>
       <blockquote>{a.body}</blockquote>
-      {a.kind === 'patient_reminder' && a.send_at && (
+      {a.kind === 'patient_reminder' && a.schedule_text && (
+        <p className="small">
+          <strong>{a.schedule?.cancel ? 'Stops the daily WhatsApp reminder' : `Sends on WhatsApp ${a.schedule_text.toLowerCase()}`}</strong>
+        </p>
+      )}
+      {a.kind === 'patient_reminder' && !a.schedule && a.send_at && (
         <p className="small">
           <strong>Sends on WhatsApp {a.send_at_local}</strong>
         </p>
@@ -900,7 +947,11 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
           {confirm ? (
             <div className="row" role="alertdialog" aria-label="Confirm approval">
               <span>
-                {a.kind === 'patient_reminder'
+                {a.kind === 'patient_reminder' && a.schedule
+                  ? a.schedule.cancel
+                    ? 'Stop the daily reminder?'
+                    : `Send it ${a.schedule_text.toLowerCase()}?`
+                  : a.kind === 'patient_reminder'
                   ? a.send_at
                     ? `Schedule it for ${a.send_at_local}?`
                     : `Send it to ${a.recipient.replace(' (WhatsApp)', '')} now?`
@@ -1246,7 +1297,9 @@ function Reminders({ send, names }: { send: (t: string) => void; names: Names })
   const [msgs, setMsgs] = useState<{ configured: boolean; thread: Message[] } | null>(null);
   const [sched, setSched] = useState<Scheduled[]>([]);
   const [showDone, setShowDone] = useState(false);
+  const [daily, setDaily] = useState<Schedule[]>([]);
   const load = useCallback(() => {
+    api.schedules().then(setDaily).catch(() => setDaily([]));
     api.reminders().then(setRs).catch(() => setRs([]));
     api.scheduled().then(setSched).catch(() => setSched([]));
     api.messages().then(setMsgs).catch(() => setMsgs(null));
@@ -1303,6 +1356,7 @@ function Reminders({ send, names }: { send: (t: string) => void; names: Names })
       <span className="rq-label">Remind {pn} on WhatsApp</span>
       <div className="rq-btns">
         <button onClick={() => send(`Remind ${ask} at 7pm to take the evening pills`)}>Tonight at 7 PM</button>
+        <button onClick={() => send(`Remind ${ask} every day at 9am and 9pm to take the pills`)}>Every day at 9 AM and 9 PM</button>
         <button onClick={() => send(`Remind ${ask} in 2 minutes to take the evening pills`)}>In 2 minutes</button>
         <button onClick={() => send(`Remind ${ask}`)}>Send a nudge now</button>
       </div>
@@ -1312,7 +1366,7 @@ function Reminders({ send, names }: { send: (t: string) => void; names: Names })
   const who = (i: Agenda) =>
     i.m ? (
       <span className={`rtag to-ruth st-${i.m.status}`}>
-        <WaIcon /> To {pn}{i.m.status !== 'scheduled' && ` · ${msgStatus[i.m.status]}`}
+        <WaIcon /> To {pn}{i.m.schedule_id ? ' · daily' : ''}{i.m.status !== 'scheduled' && ` · ${msgStatus[i.m.status]}`}
       </span>
     ) : (
       <span className="rtag for-you">For {i.r?.who || 'you'}</span>
@@ -1414,6 +1468,16 @@ function Reminders({ send, names }: { send: (t: string) => void; names: Names })
         <h1>Reminders</h1>
         <p className="rsum">{summary}</p>
       </header>
+      {daily.length > 0 && (
+        <section className="rsec">
+          <h2 className="rsec-h">Every day</h2>
+          <ul className="rdaily">
+            {daily.map((s) => (
+              <DailyRow key={s.id} s={s} reload={load} />
+            ))}
+          </ul>
+        </section>
+      )}
       {upcoming.length === 0 ? empty : <ul className="rlist">{upcoming.map(row)}</ul>}
       {done.length > 0 && (
         <div className="rdone">
@@ -1440,6 +1504,84 @@ function Reminders({ send, names }: { send: (t: string) => void; names: Names })
       </section>
       {quick}
     </section>
+  );
+}
+
+// A daily WhatsApp reminder: its times (editable here, no draft needed: this edit is the approval) and Stop.
+function DailyRow({ s, reload }: { s: Schedule; reload: () => void }) {
+  const [edit, setEdit] = useState(false);
+  const [times, setTimes] = useState<string[]>(s.times);
+  const [err, setErr] = useState('');
+  const save = async () => {
+    setErr('');
+    try {
+      await api.setScheduleTimes(s.id, times.filter(Boolean));
+      setEdit(false);
+      reload();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : 'Saving failed.');
+    }
+  };
+  return (
+    <li className="rdaily-row">
+      <div className="rmain">
+        <p className="rtitle quote">{s.body}</p>
+        <div className="rmeta">
+          <span className="rtag to-ruth">
+            <WaIcon /> Every day at {s.times_local}
+          </span>
+          {s.next_local && <span className="muted small">Next: {s.next_local}</span>}
+        </div>
+        {edit && (
+          <div className="rdaily-edit">
+            {times.map((t, i) => (
+              <span key={i} className="rtime">
+                <input
+                  type="time"
+                  value={t}
+                  aria-label={`Time ${i + 1}`}
+                  onChange={(e) => setTimes(times.map((x, j) => (j === i ? e.target.value : x)))}
+                />
+                {times.length > 1 && (
+                  <button className="link quiet" aria-label="Remove this time" onClick={() => setTimes(times.filter((_, j) => j !== i))}>
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+            <button className="link" onClick={() => setTimes([...times, '12:00'])}>
+              + Add a time
+            </button>
+            <span className="row tight">
+              <button className="primary" onClick={save}>
+                Save times
+              </button>
+              <button className="ghost" onClick={() => { setTimes(s.times); setEdit(false); }}>
+                Cancel
+              </button>
+            </span>
+            {err && <p className="err">{err}</p>}
+          </div>
+        )}
+      </div>
+      {!edit && (
+        <span className="ract">
+          <button className="link" onClick={() => setEdit(true)}>
+            Change times
+          </button>
+          <button
+            className="link quiet"
+            onClick={async () => {
+              if (!window.confirm('Stop this daily reminder?')) return;
+              await api.stopSchedule(s.id).catch(() => undefined);
+              reload();
+            }}
+          >
+            Stop
+          </button>
+        </span>
+      )}
+    </li>
   );
 }
 
