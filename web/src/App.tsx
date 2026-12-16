@@ -87,7 +87,7 @@ export default function App() {
   const [home, setHome] = useState<Home | null>(null);
   const [actions, setActions] = useState<Action[]>([]);
   const [thinking, setThinking] = useState(false);
-  const [why, setWhy] = useState<number | null>(() => Number(new URLSearchParams(location.search).get('why')) || null); // TEMP(why-design): ?why=<id> opens the sheet
+  const [why, setWhy] = useState<number | null>(null);
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState('');
   const [offline, setOffline] = useState(false);
@@ -791,11 +791,6 @@ function DraftCard({ a, refresh }: { a: Action; refresh: () => Promise<void> }) 
 const cleanExcerpt = (t?: string) => (t || '').replace(/\n*\s*Evidence:[\s\S]*$/, '').trim();
 const prettyDataset = (d: string) => d.replace(/^careloop_/, '').replace(/^\w/, (c) => c.toUpperCase());
 const KIND_LABEL: Record<Source['kind'], string> = { memory: 'From memory', rule: 'Worked out', fact: 'Saved fact' };
-const parseShortDate = (d?: string | null) => {
-  if (!d) return 0;
-  const t = Date.parse(d.replace(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+/, '') + ' 2026');
-  return Number.isNaN(t) ? 0 : t;
-};
 
 function KindIcon({ kind }: { kind: Source['kind'] }) {
   const d =
@@ -816,11 +811,6 @@ function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
   const [graph, setGraph] = useState(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [tab, setTab] = useState<'sources' | 'reasoning' | 'memory'>('sources');
-  const [v, setV] = useState<string>(() => new URLSearchParams(location.search).get('wv') || localStorage.getItem('whyV') || 'a'); // TEMP(why-design)
-  const pickV = (x: string) => {
-    setV(x);
-    localStorage.setItem('whyV', x);
-  };
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     api.why(id).then(setW).catch(() => setW(null));
@@ -924,10 +914,17 @@ function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
 
   const memory = w && (
     <div className="wmem">
-      <p>
-        Answered by <strong>{w.engine}</strong> using <strong>{passages} recalled passage{passages === 1 ? '' : 's'}</strong>
-        {datasets.length > 0 && <> from {datasets.join(', ')}</>}.
-      </p>
+      {passages === 0 ? (
+        <p>Nothing came back from memory for this question{datasets.length > 0 && <> (searched {datasets.join(', ')})</>}.</p>
+      ) : (
+        <p>
+          Answered by <strong>{w.engine}</strong> using{' '}
+          <strong>
+            {passages} recalled passage{passages === 1 ? '' : 's'}
+          </strong>
+          {datasets.length > 0 && <> from {datasets.join(', ')}</>}.
+        </p>
+      )}
       {graph ? (
         <iframe className="graph" title="Memory graph" src={w.graph_url} sandbox="allow-scripts" />
       ) : (
@@ -938,117 +935,47 @@ function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
     </div>
   );
 
-  const fold = (k: string, title: string, count: number, body: React.ReactNode) => (
-    <section className="wfold">
-      <button className="wfold-h" aria-expanded={!!open[k]} onClick={() => toggle(k)}>
-        <span>
-          {title} <span className="wcount">{count}</span>
-        </span>
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path d="m7 10 5 5 5-5H7Z" />
-        </svg>
-      </button>
-      {open[k] && <div className="wfold-b">{body}</div>}
-    </section>
-  );
-
-  let body: React.ReactNode = null;
-  if (w && v === 'a')
-    body = (
-      <>
-        <div className="wstats">
-          <span><strong>{w.sources.length}</strong> sources</span>
-          {w.conflicts.length > 0 && <span className="bad"><strong>{w.conflicts.length}</strong> conflict</span>}
-          <span><strong>{passages}</strong> passages recalled</span>
-        </div>
-        {conflicts}
-        <section className="wsec">
-          <h3 className="wsec-h">Sources</h3>
-          <ol className="wsrcs">{w.sources.map(sourceCard)}</ol>
-        </section>
-        {w.rule_inputs.length > 0 && fold('rules', 'How dates were worked out', w.rule_inputs.length, rules)}
-        {w.history.length > 0 && fold('hist', 'Replaced information', w.history.length, history)}
-        {fold('mem', 'Memory', passages, memory)}
-      </>
-    );
-  if (w && v === 'b')
-    body = (
-      <>
-        {conflicts}
-        <div className="wtabs" role="tablist">
-          {(
-            [
-              ['sources', 'Sources', w.sources.length],
-              ['reasoning', 'Reasoning', w.rule_inputs.length + w.history.length],
-              ['memory', 'Memory', passages],
-            ] as const
-          ).map(([k, label, n]) => (
-            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
-              {label} <span className="wcount">{n}</span>
-            </button>
+  const body = w && (
+    <>
+      {conflicts}
+      <div className="wtabs" role="tablist">
+        {(
+          [
+            ['sources', 'Sources', w.sources.length],
+            ['reasoning', 'Reasoning', w.rule_inputs.length + w.history.length],
+            ['memory', 'Memory', passages],
+          ] as const
+        ).map(([k, label, n]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
+            {label} <span className="wcount">{n}</span>
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" className="wpanel">
+        {tab === 'sources' &&
+          (w.sources.length ? (
+            <ol className="wsrcs">{w.sources.map(sourceCard)}</ol>
+          ) : (
+            <p className="muted">No sources. Memory had nothing on this question, so CareLoop didn't answer it.</p>
           ))}
-        </div>
-        <div role="tabpanel" className="wpanel">
-          {tab === 'sources' && <ol className="wsrcs">{w.sources.map(sourceCard)}</ol>}
-          {tab === 'reasoning' && (
-            <>
-              {rules || <p className="muted">No dates were calculated for this answer.</p>}
-              {history && (
-                <>
-                  <h3 className="wsec-h">Replaced information</h3>
-                  {history}
-                </>
-              )}
-            </>
-          )}
-          {tab === 'memory' && memory}
-        </div>
-      </>
-    );
-  if (w && v === 'c') {
-    const byDate = [...w.sources].sort((x, y) => parseShortDate(x.date) - parseShortDate(y.date));
-    body = (
-      <>
-        {conflicts}
-        <section className="wsec">
-          <h3 className="wsec-h">How CareLoop got here</h3>
-          <ol className="wtl">
-            {byDate.map((src) => (
-              <li key={src.n} className={`wtl-i wtl-${src.kind}`}>
-                <span className="wtl-dot" aria-hidden="true">
-                  <KindIcon kind={src.kind} />
-                </span>
-                <div className="wtl-b">
-                  <p className="wtl-date">{src.date || 'Undated'}</p>
-                  <p className="wsrc-t">
-                    {src.label} <span className="wcite">[{src.n}]</span>
-                  </p>
-                  {sourceBody(src)}
-                </div>
-              </li>
-            ))}
-            <li className="wtl-i wtl-end">
-              <span className="wtl-dot" aria-hidden="true" />
-              <div className="wtl-b">
-                <p className="wtl-date">Today</p>
-                <p className="wsrc-t">The answer</p>
-                <p className="wsrc-d">
-                  {w.engine} combined these with {passages} recalled passage{passages === 1 ? '' : 's'}.
-                </p>
-              </div>
-            </li>
-          </ol>
-        </section>
-        {w.rule_inputs.length > 0 && fold('rules', 'The date math', w.rule_inputs.length, rules)}
-        {w.history.length > 0 && fold('hist', 'Replaced information', w.history.length, history)}
-        <section className="wsec">{memory}</section>
-      </>
-    );
-  }
-
+        {tab === 'reasoning' && (
+          <>
+            {rules || <p className="muted">No dates were calculated for this answer.</p>}
+            {history && (
+              <>
+                <h3 className="wsec-h">Replaced information</h3>
+                {history}
+              </>
+            )}
+          </>
+        )}
+        {tab === 'memory' && memory}
+      </div>
+    </>
+  );
   return (
     <div className="scrim" onClick={onClose}>
-      <aside className={`sheet why why-${v}`} role="dialog" aria-modal="true" aria-labelledby="why-title" onClick={(e) => e.stopPropagation()}>
+      <aside className="sheet why" role="dialog" aria-modal="true" aria-labelledby="why-title" onClick={(e) => e.stopPropagation()}>
         <header className="whead">
           <div>
             <p className="weye">Why this answer</p>
@@ -1061,13 +988,6 @@ function WhySheet({ id, onClose }: { id: number; onClose: () => void }) {
           </button>
         </header>
         <div className="wbody">{body}</div>
-        <div className="wv" role="group" aria-label="Design variant">
-          {['a', 'b', 'c'].map((x) => (
-            <button key={x} aria-pressed={v === x} onClick={() => pickV(x)}>
-              {x.toUpperCase()}
-            </button>
-          ))}
-        </div>
       </aside>
     </div>
   );
